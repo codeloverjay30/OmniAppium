@@ -1,0 +1,24 @@
+{
+  "ReferenceImage": "Attachments/Examples/胸懷三國美人計/胸懷三國美人計--超值活動--每日首儲Tab.jpg",
+  "MinimumScore": 0.85,
+  "TimeoutSeconds": 15,
+  "PollMilliseconds": 500,
+  "TemplateRegion": {
+    "X": 0.0439453125,
+    "Y": 0.014814814814814815,
+    "Width": 0.15234375,
+    "Height": 0.06455026455026455
+  },
+  "SearchRegion": {
+    "X": 0.03125,
+    "Y": 0.0021164021164021165,
+    "Width": 0.189453125,
+    "Height": 0.09523809523809523
+  },
+  "OcrRegion": {
+    "X": 0.03125,
+    "Y": 0.11851851851851852,
+    "Width": 0.1005859375,
+    "Height": 0.08994708994708994
+  }
+}
