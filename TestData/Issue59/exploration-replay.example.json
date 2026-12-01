@@ -1,0 +1,77 @@
+{
+  "maxActions": 2,
+  "frames": [
+    {
+      "observationId": "home",
+      "nodes": [
+        {
+          "id": "entry-ambiguous",
+          "observationId": "home",
+          "kind": "Entry",
+          "text": "活動入口",
+          "hasRedDot": true,
+          "isRedDotAssociationAmbiguous": true,
+          "confidence": 0.95
+        },
+        {
+          "id": "entry",
+          "observationId": "home",
+          "kind": "Entry",
+          "text": "活動入口",
+          "hasRedDot": true,
+          "isRedDotAssociationAmbiguous": false,
+          "confidence": 0.95
+        }
+      ],
+      "expectedTargetId": "entry"
+    },
+    {
+      "observationId": "activity",
+      "nodes": [
+        {
+          "id": "tab-ambiguous",
+          "observationId": "activity",
+          "kind": "Tab",
+          "text": "活動頁籤",
+          "hasRedDot": true,
+          "isRedDotAssociationAmbiguous": true,
+          "confidence": 0.95
+        },
+        {
+          "id": "tab",
+          "observationId": "activity",
+          "kind": "Tab",
+          "text": "活動頁籤",
+          "hasRedDot": true,
+          "isRedDotAssociationAmbiguous": false,
+          "confidence": 0.95
+        }
+      ],
+      "expectedTargetId": "tab"
+    },
+    {
+      "observationId": "tab",
+      "nodes": [
+        {
+          "id": "leaf-ambiguous",
+          "observationId": "tab",
+          "kind": "Leaf",
+          "text": "葉節點候選",
+          "hasRedDot": true,
+          "isRedDotAssociationAmbiguous": true,
+          "confidence": 0.95
+        },
+        {
+          "id": "leaf",
+          "observationId": "tab",
+          "kind": "Leaf",
+          "text": "葉節點候選",
+          "hasRedDot": true,
+          "isRedDotAssociationAmbiguous": false,
+          "confidence": 0.95
+        }
+      ],
+      "expectedTargetId": "leaf"
+    }
+  ]
+}
