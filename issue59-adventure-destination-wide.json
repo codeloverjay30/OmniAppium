@@ -1,0 +1,24 @@
+{
+  "ReferenceImage": "Attachments/Examples/胸懷三國美人計/胸懷三國美人計--探險征程頁面--簽到送禮Tab.jpg",
+  "TemplateRegion": {
+    "X": 0.545,
+    "Y": 0.12,
+    "Width": 0.23,
+    "Height": 0.15
+  },
+  "SearchRegion": {
+    "X": 0.5,
+    "Y": 0.08,
+    "Width": 0.32,
+    "Height": 0.23
+  },
+  "MinimumScore": 0.85,
+  "TimeoutSeconds": 20,
+  "PollMilliseconds": 750,
+  "OcrRegion": {
+    "X": 0.4616,
+    "Y": 0,
+    "Width": 0.393,
+    "Height": 0.4074
+  }
+}

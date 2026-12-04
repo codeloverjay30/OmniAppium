@@ -657,6 +657,15 @@ repomix.config.json
 !*.bat
 
 #### ================================================ ####
+#### === Script will NOT be ignored since  === ####
+#### === it is used for automating tasks === ####
+#### === END OF comment === ####
+# Python
+!*.py
+# .NET 
+!*.cs
+
+#### ================================================ ####
 #### === 需求書 will NOT be ignored since  === ####
 #### === it is used for knowing what is needed === ####
 #### === END OF comment === ####

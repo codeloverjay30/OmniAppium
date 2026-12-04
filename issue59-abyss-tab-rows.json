@@ -1,0 +1,24 @@
+{
+  "ReferenceImage": "D:\\workspace\\utility_packages\\experiments\\Scrawler\\Phone\\AndroidApp\\GamesScrawler\\OmniAppium.Engine\\OmniAppiumDemo\\bin\\Debug\\net10.0-windows10.0.19041.0\\Screenshots\\Issue59ReadOnlyExplore\\20261203-112944-62f4a9dc82d84b4dbfe5a4a88e3c9c15\\destination.png",
+  "TemplateRegion": {
+    "X": 0.545,
+    "Y": 0.12,
+    "Width": 0.23,
+    "Height": 0.15
+  },
+  "SearchRegion": {
+    "X": 0.5,
+    "Y": 0.08,
+    "Width": 0.32,
+    "Height": 0.23
+  },
+  "MinimumScore": 0.85,
+  "TimeoutSeconds": 20,
+  "PollMilliseconds": 750,
+  "OcrRegion": {
+    "X": 0.025,
+    "Y": 0.67,
+    "Width": 0.13,
+    "Height": 0.31
+  }
+}

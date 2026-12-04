@@ -9,12 +9,22 @@ namespace OmniAppium.EngineUtilityServices.Services.Exploration;
 /// </summary>
 public sealed class SameFrameNotificationIconDetector
 {
+    // OCR boxes can start a few pixels higher between observations of the same icon.
+    internal static double MinimumLabelGap(double radius) => -Math.Max(10.0, radius * 0.75) - 2.0;
+
     /// <summary>
     /// Returns conservative icon-to-OCR links; ambiguous or missing OCR labels are never synthesized.
     /// </summary>
     public IReadOnlyList<NotificationIconTarget> Detect(
         ReadOnlyMemory<byte> screenshot,
         IReadOnlyList<OcrGroundedTarget> targets)
+        => Detect(screenshot, targets, null, new HashSet<string>(StringComparer.Ordinal));
+
+    internal IReadOnlyList<NotificationIconTarget> Detect(
+        ReadOnlyMemory<byte> screenshot,
+        IReadOnlyList<OcrGroundedTarget> targets,
+        IReadOnlyList<RedDotEvidence>? verifiedBadges,
+        HashSet<string> unresolvedTargets)
     {
         if (screenshot.IsEmpty)
             throw new ArgumentException("Screenshot bytes are required.", nameof(screenshot));
@@ -58,7 +68,7 @@ public sealed class SameFrameNotificationIconDetector
                 double labelCenter = r.TopLeft.X + r.Width / 2;
                 double labelGap = r.TopLeft.Y - (y + diameter);
                 return Math.Abs(labelCenter - circle.Center.X) <= Math.Min(22, radius * 0.35) &&
-                       labelGap >= -Math.Max(10.0, radius * 0.75) && labelGap <= 36 &&
+                       labelGap >= MinimumLabelGap(radius) && labelGap <= 36 &&
                        r.Width <= diameter * 1.8;
             }).ToArray();
 
@@ -67,10 +77,41 @@ public sealed class SameFrameNotificationIconDetector
                     CoordinateUtilityServices.Rectangle.FromXYWH(x, y, diameter, diameter)));
         }
 
-        // If multiple circles claim one label, reject the entire label rather than selecting by score.
-        return candidates.GroupBy(c => c.Id, StringComparer.Ordinal)
-            .Where(g => g.Count() == 1)
-            .Select(g => new NotificationIconTarget(g.Key, g.Single().Bounds))
-            .ToArray();
+        var resolved = new List<NotificationIconTarget>();
+        foreach (var group in candidates.GroupBy(candidate => candidate.Id, StringComparer.Ordinal))
+        {
+            var options = group.ToArray();
+            if (options.Length > 1 && verifiedBadges is not null)
+            {
+                var label = targets.Single(target => target.Id == group.Key).Bounds;
+                options = options.Where(option =>
+                    HasUniqueBadgeInIconRow(option.Bounds, label, verifiedBadges)).ToArray();
+            }
+
+            if (options.Length == 1)
+                resolved.Add(new NotificationIconTarget(group.Key, options[0].Bounds));
+            else
+                unresolvedTargets.Add(group.Key);
+        }
+        return resolved;
+    }
+
+    private static bool HasUniqueBadgeInIconRow(
+        CoordinateUtilityServices.Rectangle icon,
+        CoordinateUtilityServices.Rectangle label,
+        IReadOnlyList<RedDotEvidence> verifiedBadges)
+    {
+        var nearby = verifiedBadges.Where(badge =>
+        {
+            double tolerance = Math.Min(40, Math.Max(badge.Bounds.Width, badge.Bounds.Height) * 1.5);
+            return Math.Abs(badge.Bounds.Center.X - icon.BottomRight.X) <= tolerance &&
+                   Math.Abs(badge.Bounds.Center.Y - icon.TopLeft.Y) <= tolerance;
+        }).ToArray();
+
+        // A nearby badge from another row can sit above the circle's top edge.
+        return nearby.Length == 1 &&
+               nearby[0].Bounds.Center.Y >= icon.TopLeft.Y &&
+               nearby[0].Bounds.Center.Y <= icon.Center.Y &&
+               nearby[0].Bounds.Center.Y < label.TopLeft.Y;
     }
 }

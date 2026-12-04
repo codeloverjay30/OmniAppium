@@ -384,12 +384,16 @@ public sealed class Issue59RedDotSmokeTestRunner
     public async Task<RedDotAssociationResult> RunAsync(
         Func<IAndroidScreenObservation, IReadOnlyList<OcrGroundedTarget>>?
             targetFactory = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<CancellationToken, Task<IAndroidScreenObservation>>? observe = null,
+        string? followUpEvidenceDirectory = null,
+        bool useAdventureTabRows = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
+        var observeReady = observe;
+        observe ??= cancellation => ObserveOrDiagnoseAsync("baseline", cancellation);
         IAndroidScreenObservation observation =
-            await ObserveOrDiagnoseAsync("baseline", cancellationToken)
+            await observe(cancellationToken)
                 .ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -465,7 +469,17 @@ public sealed class Issue59RedDotSmokeTestRunner
         for (int attempt = 1; attempt <= maximumAttempts && subsequentObservations.Count < requiredFollowUps; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var sample = await ObserveOrDiagnoseAsync($"follow-up-attempt-{attempt}", cancellationToken).ConfigureAwait(false);
+            var sample = await (observeReady is null
+                ? ObserveOrDiagnoseAsync($"follow-up-attempt-{attempt}", cancellationToken)
+                : observeReady(cancellationToken)).ConfigureAwait(false);
+            if (followUpEvidenceDirectory is not null)
+            {
+                string path = Path.Combine(
+                    followUpEvidenceDirectory, $"followup-{attempt:D2}.png");
+
+                await File.WriteAllBytesAsync(
+                    path, sample.ImageBytes.ToArray(), cancellationToken);
+            }
             byte luminance = MedianLuminance(sample);
             bool accepted = luminance >= minimumLuminance;
             Console.WriteLine($"[Issue59FollowUp] attempt={attempt} luminance={luminance} minimum={minimumLuminance:F1} accepted={accepted}");
@@ -523,6 +537,8 @@ public sealed class Issue59RedDotSmokeTestRunner
             analysisTargets)
         {
             IconTargets = iconTargets,
+            UseAdventureTabRows = useAdventureTabRows,
+            ResolveCompetingIconsWithVerifiedBadges = true,
             NotificationTemplate = templateBytes,
             TemplateOptions = new NotificationTemplateMatchOptions(RequireExclamationGlyph: true),
             SubsequentObservations = subsequentObservations,

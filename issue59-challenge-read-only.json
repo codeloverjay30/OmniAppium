@@ -1,0 +1,24 @@
+{
+  "ReferenceImage": "Attachments/Examples/胸懷三國美人計/胸懷三國美人計--探險征程頁面--深淵試煉Tab.jpg",
+  "TemplateRegion": {
+    "X": 0.704,
+    "Y": 0.178,
+    "Width": 0.073,
+    "Height": 0.047
+  },
+  "SearchRegion": {
+    "X": 0.68,
+    "Y": 0.145,
+    "Width": 0.17,
+    "Height": 0.106
+  },
+  "MinimumScore": 0.85,
+  "TimeoutSeconds": 20,
+  "PollMilliseconds": 750,
+  "OcrRegion": {
+    "X": 0.73,
+    "Y": 0.8,
+    "Width": 0.18,
+    "Height": 0.19
+  }
+}

@@ -17,6 +17,12 @@ public sealed record RedDotObservationInput(
     /// </summary>
     public IReadOnlyList<NotificationIconTarget>? IconTargets { get; init; }
 
+    /// <summary>Uses verified badges to resolve competing same-frame icon circles.</summary>
+    public bool ResolveCompetingIconsWithVerifiedBadges { get; init; }
+
+    /// <summary>Uses left-side tab rows in the Issue #59 read-only adventure test.</summary>
+    public bool UseAdventureTabRows { get; init; }
+
     /// <summary>Gets the required, reviewed notification badge PNG/JPEG template.</summary>
     public ReadOnlyMemory<byte> NotificationTemplate { get; init; }
 

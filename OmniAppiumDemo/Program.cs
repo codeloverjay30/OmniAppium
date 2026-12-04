@@ -119,11 +119,16 @@ public static class Program
 
     private sealed record ScreenReadinessOptions(
         string ReferenceImage, ScreenRegion TemplateRegion, ScreenRegion SearchRegion,
-        double MinimumScore, int TimeoutSeconds, int PollMilliseconds)
+        double MinimumScore, int TimeoutSeconds, int PollMilliseconds, ScreenRegion? OcrRegion = null)
     {
         public string? Reject(byte[] screenshot, OpenCvSharp.Mat template)
         {
             using var frame = OpenCvSharp.Cv2.ImDecode(screenshot, OpenCvSharp.ImreadModes.Grayscale);
+            return Reject(frame, template);
+        }
+
+        public string? Reject(OpenCvSharp.Mat frame, OpenCvSharp.Mat template)
+        {
             using var search = new OpenCvSharp.Mat(frame, SearchRegion.ToPixels(frame));
             if (template.Width > search.Width || template.Height > search.Height)
                 throw new InvalidDataException("Readiness template exceeds the search region.");
@@ -134,6 +139,404 @@ public static class Program
                 ? null
                 : $"target screen not ready (template score {maximum:F3}, minimum {MinimumScore:F3})";
         }
+    }
+
+    private static bool Issue59TemplateMatches(
+        byte[] image, ScreenReadinessOptions options,
+        OpenCvSharp.Size referenceSize, OpenCvSharp.Mat template)
+    {
+        using var frame = OpenCvSharp.Cv2.ImDecode(image, OpenCvSharp.ImreadModes.Grayscale);
+        if (frame.Empty())
+            return false;
+
+        using var comparison = new OpenCvSharp.Mat();
+        OpenCvSharp.Cv2.Resize(frame, comparison, referenceSize);
+        return options.Reject(comparison, template) is null;
+    }
+
+    private const string Issue59NavigationEntry = "超值活動";
+    private const string Issue59NavigationMarker = "每日首儲";
+    private const string Issue59AdventureEntry = "探險征程";
+    private const string Issue59AdventureMarker = "七日簽到";
+    private const string Issue59AbyssEntry = "深淵試練";
+    private const string Issue59AbyssMarker = "關卡資訊";
+
+    private static async Task<int> VerifyIssue59TransitionAsync(
+        IServiceProvider services,
+        IScreenshotService screenshots,
+        string directory,
+        OcrGroundedSnapshot snapshot,
+        string targetId,
+        string? approvalPath,
+        string marker,
+        Func<byte[], bool> isSource,
+        Func<byte[], bool> isDestination,
+        ScreenRegion sourceRegion,
+        IAndroidScreenOcrService ocr,
+        Func<CancellationToken, Task<IAndroidScreenObservation>> observeDestination,
+        CancellationToken cancellationToken,
+        ClickService? navigationClick = null)
+    {
+        TrustedClickExecutionOutcome? outcome = null;
+        bool? sourceTemplateMatch = null;
+        bool? destinationTemplateMatchBeforeDispatch = null;
+        bool? reviewedRegionMatch = null;
+        int? freshLabelMatchCount = null;
+        double? tapX = null;
+        double? tapY = null;
+        string? after = null;
+        string reason;
+        bool passed = false;
+        var jsonOptions = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+
+        try
+        {
+            var reviewed = await File.ReadAllBytesAsync(Path.Combine(directory, "baseline.png"), cancellationToken);
+            if (isDestination(reviewed))
+                throw new InvalidOperationException("Destination template also matches the source screen.");
+
+            TrustedGroundedClickRequest? request = null;
+            if (navigationClick is null)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(approvalPath);
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(reviewed));
+                string reviewPath = Path.Combine(directory, "review-request.json");
+                await File.WriteAllTextAsync(reviewPath, System.Text.Json.JsonSerializer.Serialize(
+                    new { Snapshot = snapshot, TargetId = targetId, Screenshot = "baseline.png", ScreenshotSha256 = hash },
+                    jsonOptions), cancellationToken);
+                Console.WriteLine($"Review request: {reviewPath}");
+                Console.WriteLine($"Publish the signed request atomically to: {approvalPath}");
+
+                using var approvalWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                approvalWait.CancelAfter(TimeSpan.FromMinutes(5));
+                while (!File.Exists(approvalPath))
+                    await Task.Delay(250, approvalWait.Token);
+
+                request = await services.GetRequiredService<IPlannerTrustedClickRequestProvider>()
+                    .GetApprovedRequestAsync(snapshot, targetId, cancellationToken);
+                if (!string.Equals(request.TrustedScreenshotSha256, hash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Signed screenshot does not match this run's baseline.");
+            }
+
+            byte[] before = screenshots.CaptureScreenshotBytes();
+            await File.WriteAllBytesAsync(Path.Combine(directory, "before-dispatch.png"), before, cancellationToken);
+            sourceTemplateMatch = isSource(before);
+            destinationTemplateMatchBeforeDispatch = isDestination(before);
+            if (navigationClick is null)
+                reviewedRegionMatch = Issue59TargetRegionMatches(reviewed, before, sourceRegion);
+
+            if (sourceTemplateMatch != true)
+                throw new InvalidOperationException("Source template did not match before dispatch.");
+            if (destinationTemplateMatchBeforeDispatch == true)
+                throw new InvalidOperationException("Destination template already matched before dispatch.");
+            if (reviewedRegionMatch == false)
+                throw new InvalidOperationException("Signed target region changed before dispatch.");
+
+            passed = await CompleteIssue59DispatchAsync(
+                async token =>
+                {
+                    if (navigationClick is not null)
+                    {
+                        var planned = snapshot.Targets.Single(item => item.Id == targetId);
+                        string plannedLabel = planned.Text.Trim();
+                        if ((plannedLabel, marker) is not
+                            ((Issue59NavigationEntry, Issue59NavigationMarker) or
+                             (Issue59AdventureEntry, Issue59AdventureMarker) or
+                             (Issue59AbyssEntry, Issue59AbyssMarker)))
+                            throw new InvalidOperationException("Target is outside the Issue #59 navigation scope.");
+
+                        using var frame = OpenCvSharp.Cv2.ImDecode(before, OpenCvSharp.ImreadModes.Grayscale);
+                        if (frame.Empty())
+                            throw new InvalidOperationException("Could not decode the pre-dispatch screenshot.");
+
+                        var freshOcr = await ocr.RecognizeRegionAsync(before, ToOriginalPixels(sourceRegion, frame), token);
+                        var freshTargets = Issue59OcrTargetFactory.Create(new AndroidScreenObservation(before, freshOcr))
+                            .Where(item => string.Equals(item.Text.Trim(), plannedLabel, StringComparison.Ordinal))
+                            .ToArray();
+                        freshLabelMatchCount = freshTargets.Length;
+                        if (freshTargets.Length != 1)
+                            throw new InvalidOperationException("Expected exactly one local navigation label before dispatch.");
+
+                        var target = freshTargets[0];
+                        var viewport = navigationClick.Driver.Manage().Window.Size;
+                        if (frame.Width != viewport.Width || frame.Height != viewport.Height)
+                            throw new InvalidOperationException("Screenshot dimensions do not match the current viewport.");
+
+                        var roi = sourceRegion.ToPixels(frame);
+                        if (target.Bounds.TopLeft.X < roi.X || target.Bounds.TopLeft.Y < roi.Y ||
+                            target.Bounds.BottomRight.X > roi.X + roi.Width ||
+                            target.Bounds.BottomRight.Y > roi.Y + roi.Height)
+                            throw new InvalidOperationException("Navigation target is outside the checked OCR region.");
+
+                        var center = target.Bounds.Center;
+                        if (plannedLabel == Issue59AbyssEntry &&
+                            (center.X < planned.Bounds.TopLeft.X || center.X >= planned.Bounds.BottomRight.X ||
+                             center.Y < planned.Bounds.TopLeft.Y || center.Y >= planned.Bounds.BottomRight.Y))
+                            throw new InvalidOperationException("The abyss tab moved outside its observed bounds.");
+
+                        tapX = center.X;
+                        tapY = center.Y;
+                        token.ThrowIfCancellationRequested();
+                        outcome = new(TrustedClickExecutionStatus.DispatchFailedOrAmbiguous,
+                            TrustedClickFailureCategory.Unexpected, true);
+                        navigationClick.ClickAbsolute(center.X, center.Y);
+                        outcome = new(TrustedClickExecutionStatus.DispatchCompleted,
+                            TrustedClickFailureCategory.None, true);
+                        return outcome;
+                    }
+
+                    services.GetRequiredService<IOcrGroundedSnapshotFreshnessGuard>().MarkCurrent(snapshot.SnapshotId);
+                    outcome = await services.GetRequiredService<ITrustedGroundedClickService>()
+                        .ExecuteWithOutcomeAsync(request!, token);
+                    return outcome;
+                },
+                async token =>
+                {
+                    // Preserve this capture even if destination observation subsequently fails.
+                    const string postDispatch = "after-dispatch.png";
+                    await File.WriteAllBytesAsync(Path.Combine(directory, postDispatch),
+                        screenshots.CaptureScreenshotBytes(), token);
+                    after = postDispatch;
+
+                    var observed = await observeDestination(token);
+                    const string destinationScreenshot = "destination.png";
+                    await File.WriteAllBytesAsync(Path.Combine(directory, destinationScreenshot),
+                        observed.ImageBytes.ToArray(), token);
+                    after = destinationScreenshot;
+                    return HasUniqueIssue59Marker(observed.OcrResult.Lines.Select(line => line.Text), marker);
+                }, cancellationToken);
+            reason = passed ? "Destination verified."
+                : outcome?.Status != TrustedClickExecutionStatus.DispatchCompleted
+                    ? "Click dispatch did not complete."
+                    : "Expected destination marker was not unique.";
+        }
+        catch (OperationCanceledException) when (navigationClick is null && !cancellationToken.IsCancellationRequested && outcome is null)
+        {
+            reason = "Signed approval wait expired.";
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            reason = error.Message;
+        }
+
+        string report = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            snapshot.SnapshotId,
+            TargetId = targetId,
+            AuthorizationMode = navigationClick is null ? "SignedReview" : "LocalNavigation",
+            SourceTemplateMatch = sourceTemplateMatch,
+            DestinationTemplateMatchBeforeDispatch = destinationTemplateMatchBeforeDispatch,
+            ReviewedRegionMatch = reviewedRegionMatch,
+            FreshLabelMatchCount = freshLabelMatchCount,
+            TapX = tapX,
+            TapY = tapY,
+            ReviewedScreenshot = "baseline.png",
+            BeforeDispatch = File.Exists(Path.Combine(directory, "before-dispatch.png")) ? "before-dispatch.png" : null,
+            AfterDispatch = after,
+            ClickStatus = outcome?.Status.ToString(),
+            ClickFailure = outcome?.FailureCategory.ToString(),
+            DispatchAttempts = outcome?.DispatchAttempted == true ? 1 : 0,
+            DestinationMarker = marker,
+            DestinationVerified = passed,
+            StopReason = reason
+        }, jsonOptions);
+        await File.WriteAllTextAsync(Path.Combine(directory, "transition.json"), report);
+        Console.WriteLine(report);
+        return passed ? 0 : 2;
+    }
+
+    private static bool HasUniqueIssue59Marker(IEnumerable<string?> texts, string marker) =>
+        texts.Count(text => string.Equals(text?.Trim(), marker, StringComparison.Ordinal)) == 1;
+
+    private static async Task<bool> CompleteIssue59DispatchAsync(
+        Func<CancellationToken, Task<TrustedClickExecutionOutcome>> dispatch,
+        Func<CancellationToken, Task<bool>> verifyDestination,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var outcome = await dispatch(cancellationToken);
+        if (outcome.Status != TrustedClickExecutionStatus.DispatchCompleted || !outcome.DispatchAttempted)
+            return false;
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return await verifyDestination(cancellationToken);
+    }
+
+    private static async Task<int> RunIssue59DestinationReplayAsync(string[] args)
+    {
+        if (args.Length != 6 || string.IsNullOrWhiteSpace(args[5]))
+        {
+            Console.Error.WriteLine("Usage: --issue59-explore --destination-replay <readiness.json> <activity-image> <home-image> <marker>");
+            return 2;
+        }
+
+        try
+        {
+            var (readiness, referenceImage) = await LoadScreenReadinessAsync(args[2]);
+            using var reference = referenceImage;
+            using var template = new OpenCvSharp.Mat(reference, readiness.TemplateRegion.ToPixels(reference));
+            var region = readiness.OcrRegion ?? throw new InvalidDataException("Destination OcrRegion is required.");
+            byte[] activity = await File.ReadAllBytesAsync(args[3]);
+            byte[] home = await File.ReadAllBytesAsync(args[4]);
+            using var activityFrame = OpenCvSharp.Cv2.ImDecode(activity, OpenCvSharp.ImreadModes.Grayscale);
+            using var homeFrame = OpenCvSharp.Cv2.ImDecode(home, OpenCvSharp.ImreadModes.Grayscale);
+            if (activityFrame.Empty() || homeFrame.Empty())
+                throw new InvalidDataException("Both replay images must be decodable.");
+
+            bool activityTemplateMatch = Issue59TemplateMatches(activity, readiness, reference.Size(), template);
+            bool homeTemplateMatch = Issue59TemplateMatches(home, readiness, reference.Size(), template);
+            bool activityMarkerMatch = false;
+            if (activityTemplateMatch)
+            {
+                var services = new ServiceCollection();
+                services.UseIssue59PythonOcr(ReadIssue59PythonOcrOptions());
+                using var provider = services.BuildServiceProvider();
+                var ocr = provider.GetRequiredService<OCRUtilityServices.Services.IOCRUtilityService>();
+                var result = await ocr.RecognizeRegionAsync(activity, ToOriginalPixels(region, activityFrame), "zh-TW");
+                activityMarkerMatch = HasUniqueIssue59Marker(result.Lines.Select(line => line.Text), args[5].Trim());
+            }
+
+            bool passed = activityTemplateMatch && activityMarkerMatch && !homeTemplateMatch;
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                ActivityTemplateMatch = activityTemplateMatch,
+                ActivityOcrExecuted = activityTemplateMatch,
+                ActivityMarkerMatch = activityMarkerMatch,
+                HomeTemplateMatch = homeTemplateMatch,
+                HomeOcrExecuted = false,
+                Passed = passed
+            }));
+            return passed ? 0 : 2;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            Console.Error.WriteLine($"Destination replay failed: {error.Message}");
+            return 2;
+        }
+    }
+
+    private static async Task<int> RunIssue59ClickFlowRegressionAsync()
+    {
+        const string marker = "activity-page";
+        var cases = new[]
+        {
+            (Name: "authorized", Status: TrustedClickExecutionStatus.DispatchCompleted,
+                Taps: 1, Texts: new[] { marker }, Expected: true),
+            (Name: "rejected", Status: TrustedClickExecutionStatus.RejectedBeforeConsumption,
+                Taps: 0, Texts: Array.Empty<string>(), Expected: false),
+            (Name: "dispatch-ambiguous", Status: TrustedClickExecutionStatus.DispatchFailedOrAmbiguous,
+                Taps: 1, Texts: Array.Empty<string>(), Expected: false),
+            (Name: "wrong-destination", Status: TrustedClickExecutionStatus.DispatchCompleted,
+                Taps: 1, Texts: new[] { "home" }, Expected: false),
+            (Name: "duplicate-marker", Status: TrustedClickExecutionStatus.DispatchCompleted,
+                Taps: 1, Texts: new[] { marker, marker }, Expected: false)
+        };
+
+        bool allPassed = true;
+        foreach (var scenario in cases)
+        {
+            int dispatchCalls = 0;
+            int simulatedTaps = 0;
+            int destinationChecks = 0;
+            bool verified = await CompleteIssue59DispatchAsync(
+                _ =>
+                {
+                    dispatchCalls++;
+                    simulatedTaps += scenario.Status == TrustedClickExecutionStatus.RejectedBeforeConsumption ? 0 : 1;
+                    return Task.FromResult(new TrustedClickExecutionOutcome(
+                        scenario.Status, TrustedClickFailureCategory.None, simulatedTaps > 0));
+                },
+                _ =>
+                {
+                    destinationChecks++;
+                    return Task.FromResult(HasUniqueIssue59Marker(scenario.Texts, marker));
+                }, CancellationToken.None);
+
+            int expectedChecks = scenario.Status == TrustedClickExecutionStatus.DispatchCompleted ? 1 : 0;
+            bool passed = dispatchCalls == 1 && simulatedTaps == scenario.Taps &&
+                destinationChecks == expectedChecks && verified == scenario.Expected;
+            allPassed &= passed;
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Mode = "Simulated",
+                scenario.Name,
+                DispatchCalls = dispatchCalls,
+                SimulatedTaps = simulatedTaps,
+                DestinationChecks = destinationChecks,
+                DestinationVerified = verified,
+                Passed = passed
+            }));
+        }
+
+        return allPassed ? 0 : 2;
+    }
+
+    private static bool Issue59TargetRegionMatches(byte[] first, byte[] second, ScreenRegion region)
+    {
+        using var reviewed = OpenCvSharp.Cv2.ImDecode(first, OpenCvSharp.ImreadModes.Color);
+        using var current = OpenCvSharp.Cv2.ImDecode(second, OpenCvSharp.ImreadModes.Color);
+        if (reviewed.Empty() || current.Empty() || reviewed.Width != current.Width || reviewed.Height != current.Height)
+            return false;
+
+        var bounds = region.ToPixels(reviewed);
+        using var expected = new OpenCvSharp.Mat(reviewed, bounds);
+        using var actual = new OpenCvSharp.Mat(current, bounds);
+        return OpenCvSharp.Cv2.Norm(expected, actual, OpenCvSharp.NormTypes.L2) == 0;
+    }
+
+    private static async Task<IAndroidScreenObservation> ObserveIssue59ReadyScreenAsync(
+        IScreenshotService screenshots,
+        IAndroidScreenOcrService ocr,
+        ScreenReadinessOptions readiness,
+        OpenCvSharp.Size referenceSize,
+        OpenCvSharp.Mat template,
+        CancellationToken cancellationToken)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var limit = TimeSpan.FromSeconds(readiness.TimeoutSeconds);
+        string reason = "no usable screenshot";
+        while (timer.Elapsed < limit)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] screenshot = screenshots.CaptureScreenshotBytes();
+            using var frame = OpenCvSharp.Cv2.ImDecode(screenshot, OpenCvSharp.ImreadModes.Grayscale);
+            if (!frame.Empty())
+            {
+                using var comparison = new OpenCvSharp.Mat();
+                OpenCvSharp.Cv2.Resize(frame, comparison, referenceSize);
+                string? rejection = readiness.Reject(comparison, template);
+                if (rejection is null && timer.Elapsed < limit)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    // Readiness matching may resize its comparison image. OCR and its
+                    // returned bounds use the original screenshot dimensions.
+                    var result = readiness.OcrRegion is { } region
+                        ? await ocr.RecognizeRegionAsync(screenshot, ToOriginalPixels(region, frame), cancellationToken)
+                        : await ocr.RecognizeAsync(screenshot, cancellationToken);
+                    return new AndroidScreenObservation(screenshot, result);
+                }
+                reason = rejection ?? "readiness deadline elapsed during capture";
+            }
+            else
+            {
+                reason = "screenshot could not be decoded";
+            }
+
+            var remaining = limit - timer.Elapsed;
+            if (remaining > TimeSpan.Zero)
+                await Task.Delay(TimeSpan.FromMilliseconds(
+                    Math.Min(remaining.TotalMilliseconds, readiness.PollMilliseconds)), cancellationToken);
+        }
+
+        throw new TimeoutException($"Home screen readiness timed out: {reason}.");
+    }
+
+    private static global::CoordinateUtilityServices.Rectangle ToOriginalPixels(
+        ScreenRegion region, OpenCvSharp.Mat originalFrame)
+    {
+        var pixels = region.ToPixels(originalFrame);
+        return global::CoordinateUtilityServices.Rectangle.FromXYWH(
+            pixels.X, pixels.Y, pixels.Width, pixels.Height);
     }
 
     private static async Task<int> RunIssue59BottomCaptureAsync(
@@ -418,6 +821,50 @@ public static class Program
     /// </summary>
     public static async Task<int> Main(string[] args)
     {
+        bool issue59ReadOnlyPlan = false;
+        bool issue59Transition = false;
+        bool issue59LocalNavigation = false;
+        bool issue59NavigationChain = false;
+        if (args.Length > 0 && args[0] == "--issue59-explore")
+        {
+            if (args.Length > 1 && args[1] == "--destination-replay")
+                return await RunIssue59DestinationReplayAsync(args);
+
+            if (args.Length == 2 && args[1] == "--stop-dispatch-regression")
+                return await Issue59ReadOnlyExploration.RunStopDispatchRegressionAsync();
+
+            if (args.Length == 2 && args[1] == "--click-flow-regression")
+                return await RunIssue59ClickFlowRegressionAsync();
+
+            if (args.Length > 1 && args[1] == "--replay")
+                return await Issue59ExplorationReplay.RunAsync(args);
+
+            issue59NavigationChain = args.Length == 2 && args[1] == "--navigate-chain";
+            issue59LocalNavigation = issue59NavigationChain || (args.Length == 2 &&
+                (args[1] is "--navigate-activity" or "--navigate-adventure" or "--navigate-abyss"));
+            if (issue59LocalNavigation)
+            {
+                args = args[1] switch
+                {
+                    "--navigate-abyss" => [args[0], args[1], Issue59AbyssEntry, Issue59AbyssMarker],
+                    "--navigate-adventure" or "--navigate-chain" => [args[0], args[1], Issue59AdventureEntry, Issue59AdventureMarker],
+                    _ => [args[0], args[1], Issue59NavigationEntry, Issue59NavigationMarker]
+                };
+            }
+
+            issue59Transition = args.Length == 4 && args[1] == "--verify-transition";
+            if ((!issue59Transition && !issue59LocalNavigation && (args.Length != 3 || args[1] != "--read-only")) ||
+                string.IsNullOrWhiteSpace(args[2]) || args[2].StartsWith("--", StringComparison.Ordinal) ||
+                (issue59Transition && (string.IsNullOrWhiteSpace(args[3]) ||
+                    string.Equals(args[2].Trim(), args[3].Trim(), StringComparison.Ordinal))))
+            {
+                Console.Error.WriteLine("Usage: --issue59-explore --read-only <entry-label> | --verify-transition <entry-label> <destination-marker> | --navigate-activity | --navigate-adventure | --navigate-abyss | --navigate-chain");
+                return 2;
+            }
+
+            issue59ReadOnlyPlan = true;
+        }
+
         if (args.Length > 0 && args[0] == "--issue59-readiness-timeout-regression")
             return await RunIssue59ReadinessTimeoutRegressionAsync(args);
 
@@ -1059,7 +1506,7 @@ logger.LogInformation(
                     MaximumCenterMovement = 0.02,
                     RequiredConsecutiveMatches = 2,
                     SampleInterval = TimeSpan.FromMilliseconds(250),
-                    Timeout = TimeSpan.FromSeconds(args.Contains("--issue59-smoke", StringComparer.Ordinal) ? 180 : 45)
+                    Timeout = TimeSpan.FromSeconds(issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) ? 180 : 45)
                 };
 
                 options.Validate();
@@ -1079,7 +1526,7 @@ logger.LogInformation(
                     provider.GetRequiredService<IOcrObservationLineNormalizer>(),
                     provider.GetRequiredService<ScreenObservationStabilityOptions>())
                 {
-                    UseRegionalOcrForStability = args.Contains("--issue59-smoke", StringComparer.Ordinal)
+                    UseRegionalOcrForStability = issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal)
                 });
 
             // ========================================================
@@ -1247,7 +1694,7 @@ logger.LogInformation(
 
 // Read-only smoke tests must not register mutating AI tools.
 bool isReadOnlySmokeTest =
-    args.Contains("--issue59-smoke", StringComparer.Ordinal) || args.Contains("--issue61-export-review", StringComparer.Ordinal);
+    issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) || args.Contains("--issue61-export-review", StringComparer.Ordinal);
 
 if (!isReadOnlySmokeTest)
 {
@@ -1300,7 +1747,11 @@ if (!isReadOnlySmokeTest)
             string? plannerRequestPath =
                 Environment.GetEnvironmentVariable("PLANNER_TRUSTED_REQUEST_JSON");
 
-            if (!args.Contains("--issue50-smoke", StringComparer.Ordinal) &&
+            if (issue59Transition && string.IsNullOrWhiteSpace(plannerRequestPath))
+                throw new InvalidOperationException("Set PLANNER_TRUSTED_REQUEST_JSON for the signed approval.");
+
+            if ((issue59Transition || !issue59ReadOnlyPlan) &&
+                !args.Contains("--issue50-smoke", StringComparer.Ordinal) &&
                 !string.IsNullOrWhiteSpace(plannerRequestPath))
             {
                 string claimDirectory = RequirePlannerEnvironment("PLANNER_CLAIM_DIRECTORY");
@@ -1319,16 +1770,20 @@ if (!isReadOnlySmokeTest)
                     throw new InvalidOperationException(
                         "Planner approval claim directory does not exist.");
 
-                if (!plannerFileSystem.File.Exists(absoluteRequestPath))
+                if (issue59Transition == plannerFileSystem.File.Exists(absoluteRequestPath))
                     throw new InvalidOperationException(
-                        "Planner trusted request JSON does not exist.");
+                        issue59Transition
+                            ? "Use a new approval path for this transition."
+                            : "Planner trusted request JSON does not exist.");
 
                 TrustedReviewerKey trustedKey = LoadPlannerTrustedReviewerKey(
                     plannerFileSystem, publicKeyPath, reviewerId, keyId, fingerprint);
 
                 // Issue #61 destination verification for the trusted planner.
-                string navigationTargetText = RequirePlannerEnvironment("PLANNER_NAVIGATION_TARGET_TEXT").Trim();
-                string destinationText = RequirePlannerEnvironment("PLANNER_NAVIGATION_DESTINATION_TEXT").Trim();
+                string navigationTargetText = issue59Transition
+                    ? args[2].Trim() : RequirePlannerEnvironment("PLANNER_NAVIGATION_TARGET_TEXT").Trim();
+                string destinationText = issue59Transition
+                    ? args[3].Trim() : RequirePlannerEnvironment("PLANNER_NAVIGATION_DESTINATION_TEXT").Trim();
                 if (string.Equals(navigationTargetText, destinationText, StringComparison.Ordinal))
                 {
                     throw new InvalidOperationException("Destination text must differ from the navigation target label.");
@@ -1370,6 +1825,115 @@ if (!isReadOnlySmokeTest)
                         ValidateOnBuild = true,
                         ValidateScopes = true
                     });
+
+            if (issue59ReadOnlyPlan)
+            {
+                string? readinessPath = Environment.GetEnvironmentVariable("ISSUE59_SCREEN_READINESS_JSON");
+                if (string.IsNullOrWhiteSpace(readinessPath))
+                {
+                    logger.LogError("Set ISSUE59_SCREEN_READINESS_JSON to the home screen readiness configuration.");
+                    return 2;
+                }
+
+                var screenshots = serviceProvider.GetRequiredService<IScreenshotService>();
+                var ocr = serviceProvider.GetRequiredService<IAndroidScreenOcrService>();
+
+                if (issue59NavigationChain)
+                {
+                    string adventureDestination = RequirePlannerEnvironment("ISSUE59_DESTINATION_READINESS_JSON");
+                    string abyssSource = RequirePlannerEnvironment("ISSUE59_ABYSS_SOURCE_READINESS_JSON");
+                    string abyssDestination = RequirePlannerEnvironment("ISSUE59_ABYSS_DESTINATION_READINESS_JSON");
+                    string challengeSource = RequirePlannerEnvironment("ISSUE59_CHALLENGE_READINESS_JSON");
+
+                    // Validate the configurations before initiating the first navigation.
+                    foreach (string path in new[] { readinessPath, adventureDestination, abyssSource, abyssDestination, challengeSource })
+                    {
+                        var (config, image) = await LoadScreenReadinessAsync(path);
+                        using var configImage = image;
+                        if (config.OcrRegion is null)
+                            throw new InvalidDataException($"Set OcrRegion in {path}.");
+                    }
+
+                    string directory = Path.Combine(screenshotsDirectory, "Issue59NavigationChain",
+                        $"{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}");
+                    Console.WriteLine($"Issue #59 navigation chain evidence: {directory}");
+
+                    int result = await RunRouteAsync(readinessPath, adventureDestination,
+                        Issue59AdventureEntry, Issue59AdventureMarker, Path.Combine(directory, "01-adventure"));
+                    if (result != 0)
+                        return result;
+
+                    result = await RunRouteAsync(abyssSource, abyssDestination,
+                        Issue59AbyssEntry, Issue59AbyssMarker, Path.Combine(directory, "02-abyss"),
+                        useAdventureTabRows: true);
+                    if (result != 0)
+                        return result;
+
+                    return await RunRouteAsync(challengeSource, null, "挑戰", null,
+                        Path.Combine(directory, "03-challenge"), expectChallengeStop: true);
+                }
+
+                return await RunRouteAsync(readinessPath,
+                    issue59Transition || issue59LocalNavigation
+                        ? RequirePlannerEnvironment("ISSUE59_DESTINATION_READINESS_JSON") : null,
+                    args[2].Trim(), issue59Transition || issue59LocalNavigation ? args[3].Trim() : null,
+                    activityRoute: issue59LocalNavigation && args[1] == "--navigate-activity",
+                    useAdventureTabRows: issue59LocalNavigation && args[1] == "--navigate-abyss");
+
+                async Task<int> RunRouteAsync(string sourcePath, string? destinationPath,
+                    string entryLabel, string? marker, string? evidenceDirectory = null,
+                    bool activityRoute = false, bool useAdventureTabRows = false, bool expectChallengeStop = false)
+                {
+                    var (readiness, referenceImage) = await LoadScreenReadinessAsync(sourcePath);
+                    using var reference = referenceImage;
+                    using var template = new OpenCvSharp.Mat(reference, readiness.TemplateRegion.ToPixels(reference));
+                    if (destinationPath is null)
+                    {
+                        return await Issue59ReadOnlyExploration.RunAsync(
+                            serviceProvider.GetRequiredService<Issue59RedDotSmokeTestRunner>(),
+                            entryLabel,
+                            screenshotsDirectory,
+                            cancellation => ObserveIssue59ReadyScreenAsync(
+                                screenshots, ocr, readiness, reference.Size(), template, cancellation),
+                            evidenceDirectory: evidenceDirectory, expectChallengeStop: expectChallengeStop);
+                    }
+
+                    var (destination, destinationImage) = await LoadScreenReadinessAsync(
+                        destinationPath);
+                    using var destinationReference = destinationImage;
+                    using var destinationTemplate = new OpenCvSharp.Mat(
+                        destinationReference, destination.TemplateRegion.ToPixels(destinationReference));
+                    if (readiness.OcrRegion is null || destination.OcrRegion is null)
+                        throw new InvalidDataException("Set OcrRegion in both transition readiness configurations.");
+
+                    Task<IAndroidScreenObservation> ObserveSource(CancellationToken cancellation) =>
+                        ObserveIssue59ReadyScreenAsync(screenshots, ocr, readiness, reference.Size(), template, cancellation);
+
+                    Task<int> VerifyTransition(
+                        string directory, OcrGroundedSnapshot snapshot, string targetId, CancellationToken cancellation) =>
+                        VerifyIssue59TransitionAsync(
+                        serviceProvider, screenshots, directory, snapshot, targetId,
+                        issue59LocalNavigation ? null : Path.GetFullPath(plannerRequestPath!), marker!,
+                        image => Issue59TemplateMatches(image, readiness, reference.Size(), template),
+                        image => Issue59TemplateMatches(image, destination, destinationReference.Size(), destinationTemplate),
+                        readiness.OcrRegion!, ocr,
+                        token => ObserveIssue59ReadyScreenAsync(
+                            screenshots, ocr, destination, destinationReference.Size(),
+                            destinationTemplate, token),
+                        cancellation, issue59LocalNavigation ? clickService : null);
+
+                    if (activityRoute)
+                    {
+                        return await Issue59ReadOnlyExploration.RunLocalNavigationAsync(
+                            Issue59NavigationEntry, screenshotsDirectory, ObserveSource, VerifyTransition);
+                    }
+
+                    return await Issue59ReadOnlyExploration.RunAsync(
+                        serviceProvider.GetRequiredService<Issue59RedDotSmokeTestRunner>(),
+                        entryLabel, screenshotsDirectory, ObserveSource, VerifyTransition,
+                        useAdventureTabRows: useAdventureTabRows, evidenceDirectory: evidenceDirectory);
+                }
+            }
 
             if (args.Contains("--issue50-smoke", StringComparer.Ordinal))
             {

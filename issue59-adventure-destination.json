@@ -1,0 +1,24 @@
+{
+  "ReferenceImage": "D:\\workspace\\utility_packages\\experiments\\Scrawler\\Phone\\AndroidApp\\GamesScrawler\\OmniAppium.Engine\\Attachments\\Examples\\胸懷三國美人計\\胸懷三國美人計--探險征程頁面--簽到送禮Tab.jpg",
+  "MinimumScore": 0.85,
+  "TimeoutSeconds": 15,
+  "PollMilliseconds": 500,
+  "TemplateRegion": {
+    "X": 0.087,
+    "Y": 0.018,
+    "Width": 0.109,
+    "Height": 0.057
+  },
+  "SearchRegion": {
+    "X": 0.07,
+    "Y": 0.0,
+    "Width": 0.15,
+    "Height": 0.09
+  },
+  "OcrRegion": {
+    "X": 0.535,
+    "Y": 0.11,
+    "Width": 0.255,
+    "Height": 0.165
+  }
+}

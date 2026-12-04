@@ -82,13 +82,43 @@ public sealed class RedDotObservationIntegrationService(
                 throw new ArgumentException(
                     "Icon targets must map uniquely to same-observation OCR targets.", nameof(input));
         }
+        var unresolvedTargets = new HashSet<string>(StringComparer.Ordinal);
+        var iconTargets = !input.UseAdventureTabRows && input.ResolveCompetingIconsWithVerifiedBadges &&
+            input.SubsequentObservations is { Count: > 0 }
+            ? new SameFrameNotificationIconDetector().Detect(
+                input.Observation.ImageBytes, input.Targets, evidence, unresolvedTargets)
+            : input.IconTargets;
+        // The two neighboring labels must both be present in this observation.
+        var tabRows = input.UseAdventureTabRows
+            ? input.Targets.Where(target => target.Text.Trim() is "深淵試練" or "龍魂危機").ToArray()
+            : [];
+        bool validTabRows = tabRows.Length == 2 &&
+            tabRows.Select(target => target.Text.Trim()).Distinct(StringComparer.Ordinal).Count() == 2;
+        double scaleY = frame.Height / 1080.0;
+
         evidence = evidence.Select(badge => new RedDotEvidence(
             badge.Bounds, badge.Confidence,
-            input.IconTargets is null
+            (input.UseAdventureTabRows
+                ? (validTabRows
+                    ? tabRows.Where(target =>
+                    {
+                        double x = badge.Bounds.TopLeft.X + badge.Bounds.Width / 2.0;
+                        double y = badge.Bounds.TopLeft.Y + badge.Bounds.Height / 2.0;
+                        var bounds = target.Bounds;
+                        double gap = bounds.TopLeft.Y - y;
+                        return x >= bounds.TopLeft.X && x < bounds.TopLeft.X + bounds.Width &&
+                            gap >= 40 * scaleY && gap <= 75 * scaleY;
+                    }).Select(target => target.Id).ToArray()
+                    : Array.Empty<string>())
+                : iconTargets is null
                 ? NotificationAssociationGeometry.Resolve(badge, input.Targets, settings)
                 : NotificationAssociationGeometry.ResolveViaIcons(
-                    badge, input.Targets, input.IconTargets, settings))).ToArray();
-        IReadOnlyList<GameUiNode> nodes = associator.Associate(input.ObservationId, input.Targets, evidence);
+                    badge, input.Targets, iconTargets, settings))
+            .Where(id => !unresolvedTargets.Contains(id)).ToArray())).ToArray();
+        var nodeAssociator = input.UseAdventureTabRows
+            ? new NotificationNodeAssociator(new NotificationAssociationOptions { Enabled = false })
+            : associator;
+        IReadOnlyList<GameUiNode> nodes = nodeAssociator.Associate(input.ObservationId, input.Targets, evidence);
         if (nodes.Any(n => n.ObservationId != input.ObservationId))
             throw new InvalidOperationException("Associated node observation identity mismatch.");
         return new RedDotAssociationResult(
