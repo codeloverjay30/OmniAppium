@@ -30,7 +30,7 @@ public sealed class TrustedNavigationEvidenceCollector : ITrustedNavigationEvide
     }
 
     /// <inheritdoc/>
-    public async Task ExecuteAsync(
+    public async Task<NavigationActionEvidence> ExecuteAsync(
         OcrGroundedSnapshot snapshot,
         string targetId,
         CancellationToken cancellationToken = default)
@@ -66,14 +66,17 @@ public sealed class TrustedNavigationEvidenceCollector : ITrustedNavigationEvide
             // A destination cannot be verified without a verified post-action screen.
             bool screenVerified = verification.PostActionScreenVerified;
             bool destinationVerified = screenVerified && verification.ExpectedDestinationVerified;
+            var verifiedAction = action with
+            {
+                PostActionScreenVerified = screenVerified,
+                ExpectedDestinationVerified = destinationVerified
+            };
             lock (_sync)
             {
-                _actions[^1] = action with
-                {
-                    PostActionScreenVerified = screenVerified,
-                    ExpectedDestinationVerified = destinationVerified
-                };
+                _actions[^1] = verifiedAction;
             }
+
+            return verifiedAction;
         }
         finally
         {

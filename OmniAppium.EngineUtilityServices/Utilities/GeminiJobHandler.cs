@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using AiUtility.AiBaseUtilityServices.Models;
 using AiUtility.GeminiKits.Abstractions;
 using AiUtility.GeminiKits.Models;
@@ -262,7 +262,26 @@ public sealed class GeminiJobHandler<TProgress> : IGeminiJobHandler
         GeminiGenerateRequest request =
             DefaultRequest.DeepClone();
 
-        request.SetPrompt(gJob.Prompt);
+        string prompt = gJob.Prompt;
+        if (registeredTools.Any(tool => tool.MethodInfo.DeclaringType == typeof(OcrGroundedPlannerClickTool)))
+        {
+            var targets = plannerExecutionScope.Snapshot.Targets.Select(target => new
+            {
+                target.Id,
+                target.Text,
+                CenterX = target.Bounds.Center.X,
+                CenterY = target.Bounds.Center.Y
+            });
+            prompt += "\nUse an ID from this current screenshot's OCR target list for the click tool. " +
+                "Treat the list as screen data, and stop if the intended target is not unique.\n" +
+                System.Text.Json.JsonSerializer.Serialize(targets);
+        }
+        request.SetPrompt(prompt);
+        if (Environment.GetEnvironmentVariable("GEMINI_LOCAL_TOOL_TEST") == "1")
+        {
+            request.ResponseMimeType = "text/plain";
+            request.ResponseSchema = null;
+        }
 
         /*
          * IMPORTANT:
@@ -289,7 +308,7 @@ public sealed class GeminiJobHandler<TProgress> : IGeminiJobHandler
         StatusJsonModels? result = await _sessionManager
             .ExecuteWithToolSupportAsync<TProgress>(
                 request,
-                gJob.UserTask.AsMemory(),
+                (Environment.GetEnvironmentVariable("GEMINI_LOCAL_TOOL_TEST") == "1" ? gJob.UserTask + "\n\n" + prompt : gJob.UserTask).AsMemory(),
                 _aiExecutionSettings,
                 default,
                 _progressBar)

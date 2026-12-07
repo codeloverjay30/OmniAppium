@@ -73,6 +73,7 @@ using OmniAppiumDemo.SmokeTests;
 using OmniAppiumDemo.SmokeTests.Issue55;
 using OmniAppiumDemo.SmokeTests.Issue59;
 using OmniAppium.EngineUtilityServices.Services.Exploration;
+using OmniAppium.EngineUtilityServices.Services.Navigation;
 
 namespace OmniAppiumDemo;
 
@@ -81,6 +82,150 @@ namespace OmniAppiumDemo;
 /// </summary>
 public static class Program
 {
+    private sealed class RuntimeParameterFilteringGeminiToolService(
+        IGeminiToolService inner) : IGeminiToolService
+    {
+        public void SyncToolsToRequest(GeminiGenerateRequest request)
+        {
+            inner.SyncToolsToRequest(request);
+
+            foreach (var wrapper in request.Tools)
+            {
+                foreach (var declaration in wrapper.FunctionDeclarations)
+                {
+                    if (declaration is not AiUtility.GeminiKits.Models.GeminiToolDeclaration clickDeclaration ||
+                        clickDeclaration.Name != nameof(OcrGroundedPlannerClickTool.Click))
+                        continue;
+
+                    // The executor injects the cancellation token when invoking the tool.
+                    var properties = clickDeclaration.Parameters.Properties;
+                    if (properties.Remove("cancellationToken"))
+                        clickDeclaration.Parameters.Properties = properties;
+                    clickDeclaration.Parameters.Required.Remove("cancellationToken");
+                }
+            }
+        }
+    }
+
+    private sealed class LocalGeminiScreenObservation(
+        IScreenshotService screenshots,
+        IAndroidScreenOcrService ocr,
+        OCRUtilityServices.Services.IOCRUtilityService? regionalOcr = null,
+        string? source = null,
+        string? target = null,
+        bool usePouchRegion = false) : IAndroidScreenObservationService
+    {
+        public async Task<IAndroidScreenObservation> ObserveAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] image = screenshots.CaptureScreenshotBytes();
+            if (image.Length == 0)
+                throw new InvalidOperationException("Local Gemini screen capture is empty.");
+
+            var result = await ocr.RecognizeAsync(image, cancellationToken);
+            if (regionalOcr is null)
+                return new AndroidScreenObservation(image, result);
+
+            using var frame = OpenCvSharp.Cv2.ImDecode(image, OpenCvSharp.ImreadModes.Grayscale);
+            if (frame.Empty() || frame.Width != 2340 || frame.Height != 1080)
+                throw new InvalidOperationException("Local navigation regional OCR requires a 2340x1080 screenshot.");
+
+            var region = usePouchRegion
+                ? CoordinateUtilityServices.Rectangle.FromXYWH(2078, 242, 159, 93)
+                : CoordinateUtilityServices.Rectangle.FromXYWH(1810, 920, 195, 135);
+            string timestamp = DateTime.Now.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            var replayPath = Path.Combine(Path.GetTempPath(), $"gemini-roi-{timestamp}-{Guid.NewGuid():N}.png");
+            await File.WriteAllBytesAsync(replayPath, image, cancellationToken);
+            Console.WriteLine($"Gemini regional OCR input: {replayPath}");
+            var regional = await regionalOcr.RecognizeRegionAsync(image, region, "zh-TW", cancellationToken);
+            var regionalMatches = regional.Lines.Where(line =>
+                string.Equals(line.Text.Trim(), target, StringComparison.Ordinal))
+                .Select(line => (Line: line, Region: region)).ToArray();
+            if (usePouchRegion)
+            {
+                var upperRegion = CoordinateUtilityServices.Rectangle.FromXYWH(1185, 110, 145, 95);
+                var upper = await regionalOcr.RecognizeRegionAsync(image, upperRegion, "zh-TW", cancellationToken);
+                var upperMatches = upper.Lines.Where(line =>
+                    string.Equals(line.Text.Trim(), target, StringComparison.Ordinal))
+                    .Select(line => (Line: line, Region: upperRegion)).ToArray();
+
+                Console.WriteLine($"Gemini pouch entrance OCR: SecondRowRightMatches={regionalMatches.Length}, FirstRowLeftMatches={upperMatches.Length}");
+                regionalMatches = regionalMatches.Concat(upperMatches).ToArray();
+            }
+            var fullMatches = result.Lines.Where(line =>
+                string.Equals(line.Text.Trim(), target, StringComparison.Ordinal)).ToArray();
+            bool sourceMatched = result.Lines.Any(line =>
+                string.Equals(line.Text.Trim(), source, StringComparison.Ordinal));
+            if (!sourceMatched && (usePouchRegion ||
+                string.Equals(source, "\u95DC\u5361\u8CC7\u8A0A", StringComparison.Ordinal)))
+            {
+                var sourceRegion = usePouchRegion
+                    ? CoordinateUtilityServices.Rectangle.FromXYWH(1315, 425, 175, 115)
+                    : CoordinateUtilityServices.Rectangle.FromXYWH(1550, 110, 290, 170);
+                Console.WriteLine("Gemini source marker regional OCR started.");
+                var regionalSource = await regionalOcr.RecognizeRegionAsync(image, sourceRegion, "zh-TW", cancellationToken);
+                var sourceMatches = regionalSource.Lines.Where(line =>
+                    string.Equals(line.Text.Trim(), source, StringComparison.Ordinal)).Take(2).ToArray();
+                sourceMatched = sourceMatches.Length == 1;
+                Console.WriteLine($"Gemini source marker regional OCR: ExactMatches={sourceMatches.Length}, SourceMarkerMatched={sourceMatched}");
+                if (sourceMatched)
+                    result = result with { Lines = result.Lines.Append(sourceMatches[0]).ToArray() };
+            }
+
+            Console.WriteLine($"Gemini local regional OCR: Target=[{target}], RegionalMatches={regionalMatches.Length}, FullMatches={fullMatches.Length}, SourceMarkerMatched={sourceMatched}");
+            if (regionalMatches.Length != 1)
+                throw new InvalidOperationException("Expected one independently corroborated regional target.");
+
+            var (match, matchedRegion) = regionalMatches[0];
+            var box = match.Bounds;
+            if (box.Width <= 0 || box.Height <= 0 ||
+                box.TopLeft.X < matchedRegion.TopLeft.X || box.TopLeft.Y < matchedRegion.TopLeft.Y ||
+                box.BottomRight.X > matchedRegion.BottomRight.X || box.BottomRight.Y > matchedRegion.BottomRight.Y)
+                throw new InvalidOperationException("The regional OCR bounds are outside the configured screenshot region.");
+
+            if (fullMatches.Length > 1 ||
+                (fullMatches.Length == 1 && !ContainsCenter(box, fullMatches[0].Bounds)))
+                throw new InvalidOperationException("Full-screen OCR disagrees with the regional target.");
+
+            var lines = result.Lines.Where(line =>
+                !string.Equals(line.Text.Trim(), target, StringComparison.Ordinal) &&
+                !(usePouchRegion && target is not null && ContainsCenter(line.Bounds, box) &&
+                    string.Concat(line.Text.Where(c => !char.IsWhiteSpace(c))).Contains(target, StringComparison.Ordinal)))
+                .Append(match).ToArray();
+            return new AndroidScreenObservation(image,
+                new OCRUtilityServices.Models.OcrResult(string.Join(Environment.NewLine, lines.Select(line => line.Text)), lines));
+        }
+    }
+
+    private static bool ContainsCenter(CoordinateUtilityServices.Rectangle bounds, CoordinateUtilityServices.Rectangle candidate)
+    {
+        var center = candidate.Center;
+        return center.X >= bounds.TopLeft.X && center.X < bounds.BottomRight.X &&
+            center.Y >= bounds.TopLeft.Y && center.Y < bounds.BottomRight.Y;
+    }
+
+    private static async Task<bool> VerifyPouchDestinationAsync(
+        OCRUtilityServices.Services.IOCRUtilityService ocr, ReadOnlyMemory<byte> image,
+        CancellationToken cancellationToken)
+    {
+        byte[] bytes = image.ToArray();
+        using var frame = OpenCvSharp.Cv2.ImDecode(bytes, OpenCvSharp.ImreadModes.Grayscale);
+        if (frame.Empty() || frame.Width != 2340 || frame.Height != 1080)
+            return false;
+
+        var region = CoordinateUtilityServices.Rectangle.FromXYWH(1300, 62, 860, 138);
+        Console.WriteLine("Issue #62 destination regional OCR started.");
+        var result = await ocr.RecognizeRegionAsync(bytes, region, "zh-TW", cancellationToken);
+        var left = result.Lines.Where(line => line.Text.Trim() == "千變萬化").Take(2).ToArray();
+        var right = result.Lines.Where(line => line.Text.Trim() == "隨心錦囊").Take(2).ToArray();
+        bool matched = left.Length == 1 && right.Length == 1 &&
+            left[0].Bounds.BottomRight.X <= right[0].Bounds.TopLeft.X &&
+            Math.Abs(left[0].Bounds.Center.Y - right[0].Bounds.Center.Y) <=
+                Math.Min(left[0].Bounds.Height, right[0].Bounds.Height) / 2;
+        Console.WriteLine($"Issue #62 destination regional OCR: LeftMatches={left.Length}, RightMatches={right.Length}, SameRowOrdered={matched}");
+        return matched;
+    }
+
     private sealed class Issue59DiagnosticRunner(OCRUtilityServices.Paddle.Python.IPythonOcrProcessRunner inner) : OCRUtilityServices.Paddle.Python.IPythonOcrProcessRunner
     {
         public string? ResponseJson { get; private set; }
@@ -930,6 +1075,21 @@ public static class Program
             return 0;
         }
 
+        if (args.Length > 0 && args[0] == "--issue62-destination-replay")
+        {
+            if (args.Length != 2)
+            {
+                Console.Error.WriteLine("Usage: --issue62-destination-replay <image>");
+                return 2;
+            }
+
+            var options = ReadIssue59PythonOcrOptions();
+            var ocr = new OCRUtilityServices.Paddle.Python.PythonOcrUtilityService(
+                new FileSystem(), new OCRUtilityServices.Paddle.Python.PythonOcrProcessRunner(options));
+            return await VerifyPouchDestinationAsync(ocr, await File.ReadAllBytesAsync(args[1]), default)
+                ? 0 : 2;
+        }
+
         if (args.Length > 0 && args[0] == "--issue59-ocr-smoke")
         {
             string target = args.Length is 7 or 11 ? args[6] : "限時禮包";
@@ -1548,7 +1708,10 @@ logger.LogInformation(
                             .ExecutionSettings.MAX_THRESHOLD,
 
                     ToolExecutionTimeout =
-                        TimeSpan.FromMinutes(2),
+                        args.Contains("--gemini-local-navigation", StringComparer.Ordinal) &&
+                        Environment.GetEnvironmentVariable("GEMINI_LOCAL_POUCH_ROI") == "1"
+                            ? TimeSpan.FromMinutes(11)
+                            : TimeSpan.FromMinutes(2),
 
                     ForceSequentialToolExecution = true
                 };
@@ -1620,11 +1783,12 @@ logger.LogInformation(
                     parameterPropertyMapper);
 
             IGeminiToolService geminiToolService =
-                new GeminiToolService(
-                    geminiToolRegistry,
-                    geminiToolConverter,
-                    loggerFactoryService,
-                    true);
+                new RuntimeParameterFilteringGeminiToolService(
+                    new GeminiToolService(
+                        geminiToolRegistry,
+                        geminiToolConverter,
+                        loggerFactoryService,
+                        true));
 
             IAiConfigService aiConfigService =
                 new AiConfigService
@@ -1657,6 +1821,14 @@ logger.LogInformation(
                     geminiApiClient);
 
             // Deny unapproved methods even if they are registered later.
+            bool localGeminiNavigation = args.Contains("--gemini-local-navigation", StringComparer.Ordinal);
+#if !DEBUG
+            if (localGeminiNavigation)
+                throw new InvalidOperationException("Local Gemini navigation requires a Debug build.");
+#endif
+            if (localGeminiNavigation && args.Length != 1)
+                throw new InvalidOperationException("--gemini-local-navigation must be used on its own.");
+
             const AiClickExecutionMode aiClickMode = AiClickExecutionMode.Protected;
             const bool isProductionAiRuntime = true;
             GeminiToolExecutionPolicy aiExecutionPolicy =
@@ -1706,9 +1878,9 @@ if (!isReadOnlySmokeTest)
         () => clickService,
         geminiWorkflowClickScope.ResolveClickTool,
         isTrustedPlannerConfigured:
-            !string.IsNullOrWhiteSpace(
+            localGeminiNavigation || (!string.IsNullOrWhiteSpace(
                 Environment.GetEnvironmentVariable("PLANNER_TRUSTED_REQUEST_JSON"))
-            && !args.Contains("--issue50-smoke", StringComparer.Ordinal));
+            && !args.Contains("--issue50-smoke", StringComparer.Ordinal)));
 
     geminiToolRegistry.Register<WaitService>(
         () => waitService);
@@ -1750,6 +1922,86 @@ if (!isReadOnlySmokeTest)
             if (issue59Transition && string.IsNullOrWhiteSpace(plannerRequestPath))
                 throw new InvalidOperationException("Set PLANNER_TRUSTED_REQUEST_JSON for the signed approval.");
 
+#if AUTO_EXECUTE_TASKS
+            if (localGeminiNavigation)
+            {
+                if (jobsConfig.Jobs.Count != 1 ||
+                    jobsConfig.Jobs.Single() is not GeminiJob { RequiresNavigationVerification: true })
+                    throw new InvalidOperationException("Configure exactly one verified Gemini job for local navigation.");
+
+                string source = RequirePlannerEnvironment("GEMINI_LOCAL_SOURCE_TEXT").Trim();
+                string target = RequirePlannerEnvironment("GEMINI_LOCAL_TARGET_TEXT").Trim();
+                string destination = RequirePlannerEnvironment("GEMINI_LOCAL_DESTINATION_TEXT").Trim();
+                if (destination == source || destination == target)
+                    throw new InvalidOperationException("The destination must differ from the source and target.");
+
+                string evidence = Path.Combine(screenshotsDirectory, "GeminiLocalNavigation", Guid.NewGuid().ToString("N"));
+                bool useChallengeRegion = Environment.GetEnvironmentVariable("GEMINI_LOCAL_CHALLENGE_ROI") == "1";
+                bool readOnly = Environment.GetEnvironmentVariable("GEMINI_LOCAL_READ_ONLY") == "1";
+                if (useChallengeRegion && !string.Equals(target, "\u6311\u6230", StringComparison.Ordinal))
+                    throw new InvalidOperationException("The local challenge OCR region requires the challenge target.");
+
+                bool usePouchRegion = Environment.GetEnvironmentVariable("GEMINI_LOCAL_POUCH_ROI") == "1";
+                if (usePouchRegion && (useChallengeRegion ||
+                    !string.Equals(target, "\u96A8\u5FC3\u9326\u56CA", StringComparison.Ordinal) ||
+                    !string.Equals(source, "\u5E02\u96C6", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("The local pouch OCR region requires the City to Pouch route.");
+
+                if (usePouchRegion && !readOnly && destination == "千變萬化，隨心錦囊")
+                {
+                    aiExecutionSettings.CompleteAfterTool = static (toolName, resultJson) =>
+                    {
+                        if (!string.Equals(toolName, "Click", StringComparison.Ordinal))
+                            return null;
+
+                        using var result = System.Text.Json.JsonDocument.Parse(resultJson);
+                        var root = result.RootElement;
+                        return root.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                            root.TryGetProperty("DestinationVerified", out var verified) &&
+                            verified.ValueKind == System.Text.Json.JsonValueKind.True
+                            ? "已進入隨心錦囊"
+                            : null;
+                    };
+                }
+
+                var regionalOptions = useChallengeRegion || usePouchRegion ? ReadIssue59PythonOcrOptions() : null;
+                services.Replace(ServiceDescriptor.Singleton<IAndroidScreenObservationService>(sp =>
+                    new LocalGeminiScreenObservation(
+                        sp.GetRequiredService<IScreenshotService>(),
+                        sp.GetRequiredService<IAndroidScreenOcrService>(),
+                        regionalOptions is null ? null : new OCRUtilityServices.Paddle.Python.PythonOcrUtilityService(
+                            sp.GetRequiredService<IFileSystem>(),
+                            new OCRUtilityServices.Paddle.Python.PythonOcrProcessRunner(regionalOptions)),
+                        source,
+                        target,
+                        usePouchRegion)));
+                services.AddScoped(sp => new LocalGeminiNavigation(
+                    sp.GetRequiredService<IAndroidScreenObservationService>(),
+                    sp.GetRequiredService<IOcrGroundedSnapshotFactory>(),
+                    clickService, source, target, destination, evidence,
+                    new LocalGeminiScreenObservation(
+                        sp.GetRequiredService<IScreenshotService>(),
+                        sp.GetRequiredService<IAndroidScreenOcrService>()),
+                    readOnly,
+                    logger,
+                    usePouchRegion && destination == "千變萬化，隨心錦囊"
+                        ? (image, token) => VerifyPouchDestinationAsync(
+                            new OCRUtilityServices.Paddle.Python.PythonOcrUtilityService(
+                                sp.GetRequiredService<IFileSystem>(),
+                                new OCRUtilityServices.Paddle.Python.PythonOcrProcessRunner(regionalOptions!)),
+                            image, token)
+                        : null));
+                services.AddScoped<ITrustedNavigationEvidenceCollector>(sp =>
+                {
+                    var navigation = sp.GetRequiredService<LocalGeminiNavigation>();
+                    return new TrustedNavigationEvidenceCollector(navigation, navigation);
+                });
+                services.AddScoped<OcrGroundedPlannerClickTool>(sp => new(
+                    sp.GetRequiredService<IAiToolExecutionStateAccessor<OcrGroundedPlannerExecutionState>>(),
+                    sp.GetRequiredService<ITrustedNavigationEvidenceCollector>()));
+            }
+            else
+#endif
             if ((issue59Transition || !issue59ReadOnlyPlan) &&
                 !args.Contains("--issue50-smoke", StringComparer.Ordinal) &&
                 !string.IsNullOrWhiteSpace(plannerRequestPath))
@@ -2275,46 +2527,50 @@ if (!isReadOnlySmokeTest)
         "Skipping legacy game startup coordination for Gemini automation.");
 #endif
 
-            logger.LogInformation(
-                "Starting real-device ROI + OCR stability verification.");
+#if AUTO_EXECUTE_TASKS
+            if (!localGeminiNavigation)
+#endif
+            {
+                logger.LogInformation(
+                    "Starting real-device ROI + OCR stability verification.");
 
-            IAndroidScreenObservation stableObservation =
                 await RunRegionOcrObservationAsync(serviceProvider);
-    
-            logger.LogInformation(
-                "Real-device ROI + OCR stability verification completed.");
-    
-            // ========================================================
-            // 11. Real-device OCR checkpoint.
-            // ========================================================
 
-            OcrResult ocrResult =
-                await androidScreenOcrService
-                    .RecognizeCurrentScreenAsync();
+                logger.LogInformation(
+                    "Real-device ROI + OCR stability verification completed.");
+
+                // ========================================================
+                // 11. Real-device OCR checkpoint.
+                // ========================================================
+
+                OcrResult ocrResult =
+                    await androidScreenOcrService
+                        .RecognizeCurrentScreenAsync();
 
 #if IS_LOGGING
 
-            logger.LogInformation(
-                "OCR recognized text: {Text}",
-                ocrResult.Text);
-
-            foreach (OcrTextLine line in ocrResult.Lines)
-            {
                 logger.LogInformation(
-                    "OCR line: {Text}; " +
-                    "TopLeft=({Left}, {Top}); " +
-                    "BottomRight=({Right}, {Bottom}); " +
-                    "Center=({CenterX}, {CenterY})",
-                    line.Text,
-                    line.Bounds.TopLeft.X,
-                    line.Bounds.TopLeft.Y,
-                    line.Bounds.BottomRight.X,
-                    line.Bounds.BottomRight.Y,
-                    line.Bounds.Center.X,
-                    line.Bounds.Center.Y);
-            }
+                    "OCR recognized text: {Text}",
+                    ocrResult.Text);
+
+                foreach (OcrTextLine line in ocrResult.Lines)
+                {
+                    logger.LogInformation(
+                        "OCR line: {Text}; " +
+                        "TopLeft=({Left}, {Top}); " +
+                        "BottomRight=({Right}, {Bottom}); " +
+                        "Center=({CenterX}, {CenterY})",
+                        line.Text,
+                        line.Bounds.TopLeft.X,
+                        line.Bounds.TopLeft.Y,
+                        line.Bounds.BottomRight.X,
+                        line.Bounds.BottomRight.Y,
+                        line.Bounds.Center.X,
+                        line.Bounds.Center.Y);
+                }
 
 #endif
+            }
 
             // ========================================================
             // 12. Real-device OCR workflow.

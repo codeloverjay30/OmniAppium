@@ -38,17 +38,40 @@ public sealed class OcrGroundedPlannerClickTool
     }
 
     /// <summary>
+    /// Creates a tool whose execution and verification are supplied by the host collector.
+    /// </summary>
+    public OcrGroundedPlannerClickTool(
+        IAiToolExecutionStateAccessor<OcrGroundedPlannerExecutionState> state,
+        ITrustedNavigationEvidenceCollector navigationCollector)
+    {
+        _state = state ?? throw new ArgumentNullException(nameof(state));
+        // The collector always owns execution in this construction path.
+        _executor = null!;
+        _navigationCollector = navigationCollector ?? throw new ArgumentNullException(nameof(navigationCollector));
+    }
+
+    /// <summary>
     /// Executes the current planner target using independently signed approval.
     /// </summary>
     [GeminiTool(Description = "Clicks an OCR-grounded target from the current planner snapshot.")]
-    public Task Click(string targetId, CancellationToken cancellationToken = default)
+    public async Task<PlannerClickResult> Click(string targetId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
         cancellationToken.ThrowIfCancellationRequested();
         OcrGroundedPlannerExecutionState state = _state.Current;
         // Never fall back to a second direct click after collector failure.
-        return _navigationCollector is not null
-            ? _navigationCollector.ExecuteAsync(state.Snapshot, targetId, cancellationToken)
-            : _executor.ClickAsync(state.Snapshot, targetId, cancellationToken);
+        if (_navigationCollector is not null)
+        {
+            var evidence = await _navigationCollector.ExecuteAsync(state.Snapshot, targetId, cancellationToken);
+            return new PlannerClickResult(1, "DispatchCompleted", evidence.ExpectedDestinationVerified);
+        }
+
+        await _executor.ClickAsync(state.Snapshot, targetId, cancellationToken);
+        return new PlannerClickResult(1, "DispatchCompleted", null);
     }
 }
+/// <summary>The outcome of a completed OCR-grounded click.</summary>
+/// <param name="DispatchAttempts">The number of click dispatch attempts.</param>
+/// <param name="ClickStatus">The dispatch outcome.</param>
+/// <param name="DestinationVerified">The verification outcome, or null when verification was not run.</param>
+public sealed record PlannerClickResult(int DispatchAttempts, string ClickStatus, bool? DestinationVerified);

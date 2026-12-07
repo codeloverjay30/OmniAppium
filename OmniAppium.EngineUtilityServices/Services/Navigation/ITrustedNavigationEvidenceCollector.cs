@@ -13,7 +13,7 @@ public interface ITrustedNavigationEvidenceCollector
     /// <param name="snapshot">The current trusted OCR snapshot.</param>
     /// <param name="targetId">The authorized target identifier.</param>
     /// <param name="cancellationToken">Cancellation for the operation.</param>
-    Task ExecuteAsync(OcrGroundedSnapshot snapshot, string targetId, CancellationToken cancellationToken = default);
+    Task<NavigationActionEvidence> ExecuteAsync(OcrGroundedSnapshot snapshot, string targetId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Returns a snapshot of the evidence collected during this collector's lifetime.
