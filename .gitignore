@@ -447,6 +447,11 @@ paket-files/
 # CodeRush personal settings
 .cr/personal
 
+# zip file
+*.zip
+*.7z
+*.tar
+
 # Python Tools for Visual Studio (PTVS)
 __pycache__/
 *.pyc
