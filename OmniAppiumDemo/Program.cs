@@ -72,6 +72,7 @@ using OmniAppium.EngineUtilityServices.Services.AiSecurity;
 using OmniAppiumDemo.SmokeTests;
 using OmniAppiumDemo.SmokeTests.Issue55;
 using OmniAppiumDemo.SmokeTests.Issue59;
+using OmniAppiumDemo.SmokeTests.Issue63;
 using OmniAppium.EngineUtilityServices.Services.Exploration;
 using OmniAppium.EngineUtilityServices.Services.Navigation;
 
@@ -964,8 +965,59 @@ public static class Program
     /// <summary>
     /// Initializes the Appium demo and runs the selected smoke test or automation mode.
     /// </summary>
+    private static Issue63Navigation CreateIssue63Runner(Issue63Navigation.Route route)
+    {
+        var runner = new OCRUtilityServices.Paddle.Python.PythonOcrProcessRunner(ReadIssue59PythonOcrOptions());
+        return new Issue63Navigation(route, runner);
+    }
+
     public static async Task<int> Main(string[] args)
     {
+        if (args.FirstOrDefault() == Issue63Navigation.ReplayFlag)
+        {
+            if (args.Length != 6)
+            {
+                Console.Error.WriteLine("Usage: --issue63-replay <route.json> <city> <trials> <shu> <preparation>");
+                return 2;
+            }
+
+            try
+            {
+                var route = await Issue63Navigation.LoadAsync(args[1]);
+                return await CreateIssue63Runner(route).ReplayAsync(args[2..]);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"Issue #63 replay failed: {error.Message}");
+                return 2;
+            }
+        }
+
+        Issue63Navigation.Route? issue63Route = null;
+        if (args.Contains(Issue63Navigation.LiveFlag, StringComparer.Ordinal))
+        {
+#if DEBUG && DEVELOPING && AUTO_EXECUTE_TASKS
+            if (args.Length != 2 || args[0] != Issue63Navigation.LiveFlag)
+            {
+                Console.Error.WriteLine("Usage: --issue63-navigate <route.json>");
+                return 2;
+            }
+
+            try
+            {
+                issue63Route = await Issue63Navigation.LoadAsync(args[1]);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"Issue #63 config rejected: {error.Message}");
+                return 2;
+            }
+#else
+            Console.Error.WriteLine("Issue #63 device navigation requires a Debug automation build.");
+            return 2;
+#endif
+        }
+
         bool issue59ReadOnlyPlan = false;
         bool issue59Transition = false;
         bool issue59LocalNavigation = false;
@@ -1814,6 +1866,22 @@ logger.LogInformation(
                     ApiKey = geminiApiKey,
                     ApiOptions = geminiApiOptions
                 };
+
+#if DEBUG
+            if (issue63Route is not null)
+            {
+                return await CreateIssue63Runner(issue63Route).RunAsync(
+                    () => screenshotService.CaptureScreenshotBytes(),
+                    () =>
+                    {
+                        var size = clickService.Driver.Manage().Window.Size;
+                        return (size.Width, size.Height);
+                    },
+                    clickService.ClickAbsolute,
+                    geminiApiClient,
+                    Path.Combine(screenshotsDirectory, "Issue63", Guid.NewGuid().ToString("N")));
+            }
+#endif
 
             IGeminiConversationManager geminiConversationManager =
                 new GeminiConversationManager(

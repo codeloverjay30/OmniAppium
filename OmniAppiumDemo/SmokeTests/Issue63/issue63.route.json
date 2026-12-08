@@ -1,0 +1,20 @@
+{
+  "TitleRegion": { "X": 175, "Y": 0, "Width": 335, "Height": 106 },
+  "Steps": [
+    {
+      "Target": "試練塔",
+      "TargetRegion": { "X": 1280, "Y": 450, "Width": 250, "Height": 90 },
+      "Destination": "武將試練"
+    },
+    {
+      "Target": "蜀國試練",
+      "TargetRegion": { "X": 195, "Y": 830, "Width": 595, "Height": 90 },
+      "Destination": "蜀國試練"
+    },
+    {
+      "Target": "挑戰",
+      "TargetRegion": { "X": 1960, "Y": 805, "Width": 250, "Height": 210 },
+      "Destination": "戰前準備"
+    }
+  ]
+}
