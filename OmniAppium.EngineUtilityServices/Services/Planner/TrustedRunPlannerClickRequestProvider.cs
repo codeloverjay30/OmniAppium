@@ -82,8 +82,7 @@ public sealed class TrustedRunPlannerClickRequestProvider : IPlannerTrustedClick
         // freshness, exact target geometry and one-time claim before dispatch.
         return new TrustedGroundedClickRequest(snapshot, targetId, approval,
             reviewPath, annotationPath, screenshotPath,
-            approval.ReviewSha256, approval.AnnotationSha256, approval.ScreenshotSha256,
-            _confidence);
+            approval.ReviewSha256, approval.AnnotationSha256, approval.ScreenshotSha256);
     }
 
     /// <summary>

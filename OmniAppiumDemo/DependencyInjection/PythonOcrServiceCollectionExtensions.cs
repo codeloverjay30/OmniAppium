@@ -18,7 +18,11 @@ public static class PythonOcrServiceCollectionExtensions
         services.TryAddSingleton<IFileSystem, FileSystem>();
         services.AddSingleton(options);
         services.AddSingleton<IPythonOcrProcessRunner, PythonOcrProcessRunner>();
-        services.Replace(ServiceDescriptor.Singleton<IOCRUtilityService, PythonOcrUtilityService>());
+        services.AddSingleton<PythonOcrUtilityService>();
+        services.Replace(ServiceDescriptor.Singleton<IOCRUtilityService>(
+            provider => provider.GetRequiredService<PythonOcrUtilityService>()));
+        services.Replace(ServiceDescriptor.Singleton<IProvenanceAwareOcrUtilityService>(
+            provider => provider.GetRequiredService<PythonOcrUtilityService>()));
         return services;
     }
 }

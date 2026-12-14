@@ -1487,6 +1487,12 @@ logger.LogInformation(
     "Loaded {JobCount} automation jobs.",
     jobsConfig.Jobs.Count);
 
+bool usePromptNavigation = jobsConfig.Jobs.OfType<GeminiJob>().Any(job => job.UsePromptNavigation);
+if (usePromptNavigation &&
+    (jobsConfig.Jobs.OfType<GeminiJob>().Any(job => !job.UsePromptNavigation) ||
+     args.Contains("--gemini-local-navigation", StringComparer.Ordinal)))
+    throw new InvalidOperationException("Run legacy Gemini jobs separately from protected prompt navigation.");
+
 #endif
 
         // ============================================================
@@ -1936,7 +1942,7 @@ logger.LogInformation(
 bool isReadOnlySmokeTest =
     issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) || args.Contains("--issue61-export-review", StringComparer.Ordinal);
 
-if (!isReadOnlySmokeTest)
+if (!isReadOnlySmokeTest && !usePromptNavigation)
 {
     // Production is always Protected. Direct AI clicking is permitted only
     // when explicitly selected for a non-production development run.
@@ -1991,7 +1997,56 @@ if (!isReadOnlySmokeTest)
                 throw new InvalidOperationException("Set PLANNER_TRUSTED_REQUEST_JSON for the signed approval.");
 
 #if AUTO_EXECUTE_TASKS
-            if (localGeminiNavigation)
+            if (usePromptNavigation)
+            {
+                Func<double, double, int, int, CancellationToken, Task>? devDirectTap = null;
+                bool devDirectRequested = args.Contains("--prompt-navigation-dev-direct", StringComparer.Ordinal);
+#if DEBUG
+                if (devDirectRequested)
+                {
+                    Console.WriteLine("WARNING: --prompt-navigation-dev-direct is on. Signed approval and reviewer-key verification are bypassed (DEBUG only).");
+                    devDirectTap = (x, y, width, height, ct) =>
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var viewport = clickService.Driver.Manage().Window.Size;
+                        if (width != viewport.Width || height != viewport.Height)
+                            throw new InvalidOperationException(
+                                $"Screenshot {width}x{height} does not match viewport {viewport.Width}x{viewport.Height}.");
+                        clickService.ClickAbsolute(x, y);
+                        return Task.CompletedTask;
+                    };
+                }
+#else
+                if (devDirectRequested)
+                    throw new InvalidOperationException("--prompt-navigation-dev-direct requires a Debug build.");
+#endif
+
+                IFileSystem files = new FileSystem();
+                services.RemoveAll<ITrustedNavigationEvidenceCollector>();
+                if (devDirectTap is null)
+                {
+                    string claimDirectory = Path.GetFullPath(RequirePlannerEnvironment("PLANNER_CLAIM_DIRECTORY"));
+                    if (!Directory.Exists(claimDirectory))
+                        throw new InvalidOperationException("Planner approval claim directory does not exist.");
+
+                    var reviewer = LoadPlannerTrustedReviewerKey(files,
+                        Path.GetFullPath(RequirePlannerEnvironment("PLANNER_TRUSTED_PUBLIC_KEY_PEM")),
+                        RequirePlannerEnvironment("PLANNER_REVIEWER_ID"),
+                        RequirePlannerEnvironment("PLANNER_KEY_ID"),
+                        RequirePlannerEnvironment("PLANNER_TRUSTED_PUBLIC_KEY_SPKI_SHA256"));
+                    services.TryAddSingleton(new Issue54ClaimDirectory(claimDirectory));
+                    services.AddTrustedGroundedClick([reviewer]);
+                }
+
+                services.AddScoped<OmniAppium.EngineUtilityService.Utilities.IPromptNavigationRunner>(sp =>
+                    new PromptNavigationRunner(
+                        sp.GetRequiredService<IAndroidScreenObservationService>(),
+                        sp.GetRequiredService<IOcrGroundedPlannerExecutionScopeFactory>(),
+                        sp.GetService<ITrustedGroundedClickService>(),
+                        geminiApiClient, files, Path.Combine(screenshotsDirectory, "PromptNavigation"),
+                        devDirectTap));
+            }
+            else if (localGeminiNavigation)
             {
                 if (jobsConfig.Jobs.Count != 1 ||
                     jobsConfig.Jobs.Single() is not GeminiJob { RequiresNavigationVerification: true })
@@ -2291,10 +2346,10 @@ if (!isReadOnlySmokeTest)
                 using var issue61Crop = new OpenCvSharp.Mat(issue61Frame, issue61CropBounds);
                 if (!OpenCvSharp.Cv2.ImWrite(Path.Combine(issue61DiagnosticDirectory, "roi.png"), issue61Crop)) throw new IOException("Could not save Issue #61 ROI.");
                 Console.WriteLine($"Issue #61 diagnostics: {issue61DiagnosticDirectory} | Image={issue61Frame.Width}x{issue61Frame.Height} | ROI={issue61CropBounds}");
-                var reviewOcr = await serviceProvider.GetRequiredService<IAndroidScreenOcrService>().RecognizeRegionAsync(reviewImage, issue61ReviewRegion, CancellationToken.None);
-                Console.WriteLine("Issue #61 regional OCR: " + string.Join(" | ", reviewOcr.Lines.Select(line => line.Text)));
+                var reviewOcr = await serviceProvider.GetRequiredService<IAndroidScreenOcrService>().RecognizeWithProvenanceAsync(reviewImage, CancellationToken.None);
+                Console.WriteLine("Issue #61 OCR: " + string.Join(" | ", reviewOcr.Result.Lines.Select(line => line.Text)));
                 var snapshot = serviceProvider.GetRequiredService<IOcrGroundedSnapshotFactory>()
-                    .Create(DateTime.UtcNow.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N"), reviewOcr);
+                    .Create(DateTime.UtcNow.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N"), reviewOcr.Result, reviewOcr.Provenance);
                 var targets = snapshot.Targets.Where(target =>
                     string.Equals(target.Text?.Trim(), "超值活動", StringComparison.Ordinal)).ToArray();
                 if (targets.Length != 1)
@@ -2596,12 +2651,16 @@ if (!isReadOnlySmokeTest)
 #endif
 
 #if AUTO_EXECUTE_TASKS
-            if (!localGeminiNavigation)
+            bool skipStartupOcrCheck = localGeminiNavigation
+#if DEBUG
+                || args.Contains("--prompt-navigation-dev-direct", StringComparer.Ordinal)
+#endif
+                ;
+            if (!skipStartupOcrCheck)
 #endif
             {
                 logger.LogInformation(
                     "Starting real-device ROI + OCR stability verification.");
-
                 await RunRegionOcrObservationAsync(serviceProvider);
 
                 logger.LogInformation(

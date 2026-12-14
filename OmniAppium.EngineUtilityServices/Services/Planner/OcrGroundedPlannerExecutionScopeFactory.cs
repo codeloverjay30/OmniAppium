@@ -71,7 +71,9 @@ public sealed class OcrGroundedPlannerExecutionScopeFactory
         OcrGroundedSnapshot snapshot =
             _snapshotFactory.Create(
                 snapshotId,
-                observation.OcrResult);
+                observation.OcrResult,
+                observation.Provenance ?? throw new InvalidOperationException(
+                    "The observation has no same-run OCR provenance; grounded snapshot creation is rejected."));
 
         _freshnessGuard.MarkCurrent(
             snapshot.SnapshotId);

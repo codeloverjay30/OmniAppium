@@ -1,4 +1,5 @@
 using OCRUtilityServices.Models;
+using Issue59.Contract;
 
 namespace OmniAppium.EngineUtilityServices.Models.Observation;
 
@@ -21,7 +22,8 @@ public sealed class AndroidScreenObservation : IAndroidScreenObservation
     /// </param>
     public AndroidScreenObservation(
         byte[] imageBytes,
-        OcrResult ocrResult)
+        OcrResult ocrResult,
+        OcrEnvelope? provenance = null)
     {
         ArgumentNullException.ThrowIfNull(imageBytes);
         ArgumentNullException.ThrowIfNull(ocrResult);
@@ -35,6 +37,7 @@ public sealed class AndroidScreenObservation : IAndroidScreenObservation
 
         _imageBytes = imageBytes.ToArray();
         OcrResult = ocrResult;
+        Provenance = provenance;
     }
 
     /// <summary>
@@ -46,4 +49,7 @@ public sealed class AndroidScreenObservation : IAndroidScreenObservation
     /// Gets the OCR result produced from the exact image represented by this observation.
     /// </summary>
     public OcrResult OcrResult { get; }
+
+    /// <summary>Gets provenance from the same OCR run, when available.</summary>
+    public OcrEnvelope? Provenance { get; }
 }

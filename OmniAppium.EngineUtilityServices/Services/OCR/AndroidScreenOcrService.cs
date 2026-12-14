@@ -25,6 +25,8 @@ public sealed class AndroidScreenOcrService(
         "The Android screenshot contains no image data.";
 
     private readonly IFileSystem _fileSystem = fileSystem ?? new FileSystem();
+    private readonly IProvenanceAwareOcrUtilityService? _provenanceAwareOcrUtilityService =
+        ocrUtilityService as IProvenanceAwareOcrUtilityService;
 
     private readonly IOcrDiagnosticImageWriter _diagnosticImageWriter =
         diagnosticImageWriter ?? new OcrDiagnosticImageWriter(fileSystem ?? new FileSystem());
@@ -153,5 +155,35 @@ public sealed class AndroidScreenOcrService(
         return await ocrUtilityService
             .RecognizeAsync(imageBuffer.ToArray(), "zh-TW", cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Recognizes an image and returns provenance from the same OCR run.</summary>
+    public async Task<OcrRecognitionResult> RecognizeWithProvenanceAsync(
+        ReadOnlyMemory<byte> imageBuffer,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (imageBuffer.IsEmpty)
+            throw new InvalidOperationException(EmptyImageMessage);
+
+        var service = _provenanceAwareOcrUtilityService ??
+            throw new InvalidOperationException(
+                "Trusted OCR observation requires a provenance-aware OCR provider.");
+        OcrRecognitionResult recognition = await service
+            .RecognizeWithProvenanceAsync(imageBuffer.ToArray(), cancellationToken)
+            .ConfigureAwait(false);
+        if (recognition?.Result is null || recognition.Provenance is null)
+            throw new InvalidOperationException(
+                "Provenance-aware OCR returned incomplete recognition evidence.");
+        return recognition;
+    }
+
+    /// <summary>Captures the current screen and recognizes it with same-run provenance.</summary>
+    public Task<OcrRecognitionResult> RecognizeCurrentScreenWithProvenanceAsync(
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] imageBuffer = screenshotService.CaptureScreenshotBytes();
+        return RecognizeWithProvenanceAsync(imageBuffer, cancellationToken);
     }
 }

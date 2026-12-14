@@ -8,4 +8,6 @@ namespace OmniAppium.EngineUtilityServices.Services.Grounding;
 public sealed record OcrGroundedTarget(
     string Id,
     string Text,
-    Rectangle Bounds);
+    Rectangle Bounds,
+    string OcrInstanceId = "",
+    double Confidence = double.NaN);

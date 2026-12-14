@@ -120,6 +120,9 @@ public sealed class TrustedGroundedClickService : ITrustedGroundedClickService
             throw new InvalidOperationException("Grounded target must exist exactly once.");
 
         OcrGroundedTarget target = matches[0];
+        if (!double.IsFinite(target.Confidence) || target.Confidence is < 0d or > 1d)
+            throw new InvalidOperationException(
+                $"Grounded OCR target '{target.Id}' has missing or invalid confidence provenance.");
         Rectangle bounds = target.Bounds;
         if (bounds.Width <= 0 || bounds.Height <= 0)
             throw new InvalidOperationException("Grounded target bounds are invalid.");
@@ -130,7 +133,7 @@ public sealed class TrustedGroundedClickService : ITrustedGroundedClickService
         (double x, double y) = await _authorization.AuthorizeAsync(
             request.Approval,
             target.Text,
-            request.Confidence,
+            checked((float)target.Confidence),
             bounds,
             request.ReviewPath,
             request.AnnotationPath,

@@ -37,14 +37,14 @@ public sealed class Issue48ClickSmokeTestRunner
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        OcrResult observation = await _ocr
-            .RecognizeCurrentScreenAsync(cancellationToken)
+        OcrRecognitionResult observation = await _ocr
+            .RecognizeCurrentScreenWithProvenanceAsync(cancellationToken)
             .ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
 
         OcrGroundedSnapshot snapshot = _snapshotFactory.Create(
-            Guid.NewGuid().ToString("N"), observation);
+            Guid.NewGuid().ToString("N"), observation.Result, observation.Provenance);
 
         OcrGroundedTarget target = snapshot.Targets.FirstOrDefault(
             candidate => candidate.Bounds.Width > 0 && candidate.Bounds.Height > 0)

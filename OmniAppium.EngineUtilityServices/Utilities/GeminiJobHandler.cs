@@ -34,6 +34,7 @@ public sealed class GeminiJobHandler<TProgress> : IGeminiJobHandler
     private readonly IGeminiSessionManager _sessionManager;
     private readonly IAndroidScreenObservationService _screenObservationService;
     private readonly IProgress<TProgress> _progressBar;
+    private readonly IPromptNavigationRunner? _promptNavigation;
 
     private AiExecutionSettings _aiExecutionSettings;
     private readonly ITrustedNavigationEvidenceCollector? _navigationEvidenceCollector;
@@ -48,7 +49,8 @@ public sealed class GeminiJobHandler<TProgress> : IGeminiJobHandler
         IGeminiSessionManager sessionManager,
         IAndroidScreenObservationService screenObservationService,
         IOcrGroundedPlannerExecutionScopeFactory plannerExecutionScopeFactory,
-        IProgress<TProgress> progressBar)
+        IProgress<TProgress> progressBar,
+        IPromptNavigationRunner? promptNavigation = null)
     {
         ArgumentNullException.ThrowIfNull(aiExecutionSettings);
         ArgumentNullException.ThrowIfNull(registry);
@@ -68,6 +70,7 @@ public sealed class GeminiJobHandler<TProgress> : IGeminiJobHandler
         _plannerExecutionScopeFactory =
             plannerExecutionScopeFactory;
         _progressBar = progressBar;
+        _promptNavigation = promptNavigation;
     }
 
 
@@ -189,6 +192,14 @@ public sealed class GeminiJobHandler<TProgress> : IGeminiJobHandler
     public async Task AutoExecuteAsync(GeminiJob gJob)
     {
         ArgumentNullException.ThrowIfNull(gJob);
+        if (gJob.UsePromptNavigation)
+        {
+            if (_promptNavigation is null)
+                throw new InvalidOperationException("Protected prompt navigation is not configured.");
+            await _promptNavigation.RunAsync(gJob, _aiExecutionSettings.MaxSteps,
+                _aiExecutionSettings.ToolExecutionTimeout).ConfigureAwait(false);
+            return;
+        }
 
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(
             _aiExecutionSettings.ToolExecutionTimeout.TotalMilliseconds,

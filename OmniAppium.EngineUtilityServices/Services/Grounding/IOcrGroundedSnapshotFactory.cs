@@ -1,4 +1,5 @@
 using OCRUtilityServices.Models;
+using Issue59.Contract;
 
 namespace OmniAppium.EngineUtilityServices.Services.Grounding;
 
@@ -21,5 +22,6 @@ public interface IOcrGroundedSnapshotFactory
     /// </returns>
     OcrGroundedSnapshot Create(
         string snapshotId,
-        OcrResult ocrResult);
+        OcrResult ocrResult,
+        OcrEnvelope provenance);
 }

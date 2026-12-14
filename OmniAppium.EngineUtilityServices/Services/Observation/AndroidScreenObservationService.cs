@@ -139,13 +139,14 @@ public sealed class AndroidScreenObservationService
         byte[] image = capture.GetImageBytes();
         cancellationToken.ThrowIfCancellationRequested();
 
-        OcrResult result = await _ocr.RecognizeAsync(
+        OcrRecognitionResult recognition = await _ocr.RecognizeWithProvenanceAsync(
             image,
             cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        return new AndroidScreenObservation(image, result);
+        return new AndroidScreenObservation(
+            image, recognition.Result, recognition.Provenance);
     }
 
     /// <summary>
@@ -222,6 +223,7 @@ public sealed class AndroidScreenObservationService
                 }
 
                 OcrResult ocrResult;
+                OcrRecognitionResult? fullScreenRecognition = null;
                 if (UseRegionalOcrForStability)
                 {
                     using var frame = OpenCvSharp.Cv2.ImDecode(image, OpenCvSharp.ImreadModes.Unchanged);
@@ -238,7 +240,10 @@ public sealed class AndroidScreenObservationService
                 }
                 else
                 {
-                    ocrResult = await _ocr.RecognizeAsync(image, cancellationToken).ConfigureAwait(false);
+                    fullScreenRecognition = await _ocr
+                        .RecognizeWithProvenanceAsync(image, cancellationToken)
+                        .ConfigureAwait(false);
+                    ocrResult = fullScreenRecognition.Result;
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -286,11 +291,13 @@ public sealed class AndroidScreenObservationService
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    OcrResult observationOcr = UseRegionalOcrForStability
-                        ? await _ocr.RecognizeAsync(image, cancellationToken).ConfigureAwait(false)
-                        : ocrResult;
+                    OcrRecognitionResult observationRecognition = UseRegionalOcrForStability
+                        ? await _ocr.RecognizeWithProvenanceAsync(image, cancellationToken)
+                            .ConfigureAwait(false)
+                        : fullScreenRecognition!;
                     cancellationToken.ThrowIfCancellationRequested();
-                    return new AndroidScreenObservation(image, observationOcr);
+                    return new AndroidScreenObservation(
+                        image, observationRecognition.Result, observationRecognition.Provenance);
                 }
 
                 previousImage = image;

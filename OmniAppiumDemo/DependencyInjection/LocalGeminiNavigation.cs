@@ -43,7 +43,10 @@ internal sealed class LocalGeminiNavigation(
         if (!HasMarker(before, source) || HasMarker(before, destination))
             throw new InvalidOperationException("The current screen is not the configured source.");
 
-        var fresh = RequireUniqueTarget(snapshots.Create(Guid.NewGuid().ToString("N"), before.OcrResult));
+        var fresh = RequireUniqueTarget(snapshots.Create(
+            Guid.NewGuid().ToString("N"), before.OcrResult,
+            before.Provenance ?? throw new InvalidOperationException(
+                "Current observation has no OCR provenance.")));
         var center = fresh.Bounds.Center;
         if (center.X < planned.Bounds.TopLeft.X || center.X >= planned.Bounds.BottomRight.X ||
             center.Y < planned.Bounds.TopLeft.Y || center.Y >= planned.Bounds.BottomRight.Y)

@@ -22,6 +22,9 @@ public sealed class GeminiJob : Job, IValidatable
     /// </summary>
     public bool RequiresNavigationVerification { get; set; }
 
+    /// <summary>Uses one fresh observation and one protected proposal per round.</summary>
+    public bool UsePromptNavigation { get; set; }
+
     /// <summary>
     /// Validates the Gemini automation job.
     /// </summary>
@@ -30,7 +33,7 @@ public sealed class GeminiJob : Job, IValidatable
     /// </returns>
     public (bool IsValid, string ErrorMessage) Validate()
     {
-        if (string.IsNullOrWhiteSpace(UserTask))
+        if (!UsePromptNavigation && string.IsNullOrWhiteSpace(UserTask))
         {
             return (
                 false,

@@ -48,4 +48,15 @@ public interface IAndroidScreenOcrService
     Task<OcrResult> RecognizeAsync(
         ReadOnlyMemory<byte> imageBuffer,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Recognizes an image and returns provenance from the same invocation.</summary>
+    Task<OcrRecognitionResult> RecognizeWithProvenanceAsync(
+        ReadOnlyMemory<byte> imageBuffer,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This OCR service does not provide same-run provenance.");
+
+    /// <summary>Captures the current screen and recognizes it with same-run provenance.</summary>
+    Task<OcrRecognitionResult> RecognizeCurrentScreenWithProvenanceAsync(
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Current-screen OCR does not expose same-run provenance.");
 }

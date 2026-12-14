@@ -1,4 +1,5 @@
 using OCRUtilityServices.Models;
+using Issue59.Contract;
 
 namespace OmniAppium.EngineUtilityServices.Models.Observation;
 
@@ -16,4 +17,7 @@ public interface IAndroidScreenObservation
     /// Gets the OCR result produced from the exact image represented by this observation.
     /// </summary>
     OcrResult OcrResult { get; }
+
+    /// <summary>Gets provenance from the same OCR run, when available.</summary>
+    OcrEnvelope? Provenance => null;
 }

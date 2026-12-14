@@ -14,5 +14,4 @@ public sealed record TrustedGroundedClickRequest(
     string ScreenshotPath,
     string TrustedReviewSha256,
     string TrustedAnnotationSha256,
-    string TrustedScreenshotSha256,
-    float Confidence);
+    string TrustedScreenshotSha256);
