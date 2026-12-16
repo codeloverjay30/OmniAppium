@@ -54,6 +54,14 @@
     </None>
   </ItemGroup>
   <ItemGroup>
+    <None Update="ocr.config.json5">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
+    <None Update="ocr.environment.config.json5">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+  <ItemGroup>
     <None Update="Templates\**\*">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>

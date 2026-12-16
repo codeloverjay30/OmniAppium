@@ -75,6 +75,7 @@ using OmniAppiumDemo.SmokeTests.Issue59;
 using OmniAppiumDemo.SmokeTests.Issue63;
 using OmniAppium.EngineUtilityServices.Services.Exploration;
 using OmniAppium.EngineUtilityServices.Services.Navigation;
+using OCRUtilityServices.Paddle.Python;
 
 namespace OmniAppiumDemo;
 
@@ -245,6 +246,48 @@ public static class Program
         string script = Environment.GetEnvironmentVariable("ISSUE59_PYTHON_BRIDGE_SCRIPT")
             ?? throw new InvalidOperationException("Set ISSUE59_PYTHON_BRIDGE_SCRIPT.");
         return new(Path.GetFullPath(executable), Path.GetFullPath(script), TimeSpan.FromMinutes(3));
+    }
+
+    private static PythonOcrProcessOptions ReadPythonOcrOptions(
+    string ocrConfigPath,
+    string ocrEnvironmentConfigPath,
+    ILoggerFactoryBaseUtilityService loggerFactoryService,
+    ITransversalService transversalService)
+    {
+        OcrConfig ocrConfig = null!;
+
+        var ocrConfigService =
+            new ConfigService<OcrConfig>(loggerFactoryService)
+            {
+                TransversalService = transversalService
+            };
+
+        ocrConfigService.ValidateConfig(
+            ocrConfigPath,
+            ref ocrConfig);
+
+        ArgumentNullException.ThrowIfNull(ocrConfig);
+
+        OcrEnvironmentConfig environmentConfig = null!;
+
+        var environmentConfigService =
+            new ConfigService<OcrEnvironmentConfig>(
+                loggerFactoryService)
+            {
+                TransversalService = transversalService
+            };
+
+        environmentConfigService.ValidateConfig(
+            ocrEnvironmentConfigPath,
+            ref environmentConfig);
+
+        ArgumentNullException.ThrowIfNull(environmentConfig);
+
+        return new PythonOcrProcessOptions(
+            environmentConfig.Python.Executable,
+            environmentConfig.Python.BridgeScript,
+            TimeSpan.FromSeconds(
+                ocrConfig.Python.TimeoutSeconds));
     }
 
     private sealed record ScreenRegion(double X, double Y, double Width, double Height)
@@ -1252,6 +1295,12 @@ public static class Program
         string screenshotsDirectory =
             Path.Combine(appDir, "Screenshots");
 
+        string ocrConfigPath =
+            Path.Combine(appDir, "ocr.config.json5");
+
+        string ocrEnvironmentConfigPath =
+            Path.Combine(appDir, "ocr.environment.config.json5");
+    
         Directory.CreateDirectory(logDirectory);
         Directory.CreateDirectory(screenshotsDirectory);
 
@@ -1323,7 +1372,7 @@ public static class Program
 
             ILoggerFactoryBaseUtilityService issue55LoggerFactoryService =
                 new LoggerFactoryBaseUtilityService(issue55LoggerFactory);
-    
+
             Issue55SmokeResult result =
                 await Issue55SmokeBootstrapper.RunIssue55SmokeAsync(
                     upstreamEndpoint: new Uri("http://127.0.0.1:4723/"),
@@ -1413,6 +1462,13 @@ public static class Program
                 _ => 2
             };
         }
+
+        PythonOcrProcessOptions pythonOcrOptions =
+            ReadPythonOcrOptions(
+                ocrConfigPath,
+                ocrEnvironmentConfigPath,
+                loggerFactoryService,
+                transversalService);
         
         var driverFactory =
             new DriverFactory(
@@ -1460,38 +1516,38 @@ public static class Program
 
 #if AUTO_EXECUTE_TASKS
 
-var jobsConfig =
-    new JobsConfig();
+        var jobsConfig =
+            new JobsConfig();
 
-var jobsConfigService =
-    new ConfigService<JobsConfig>(
-        loggerFactoryService)
-    {
-        TransversalService = transversalService
-    };
+        var jobsConfigService =
+            new ConfigService<JobsConfig>(
+                loggerFactoryService)
+            {
+                TransversalService = transversalService
+            };
 
-jobsConfigService.ValidateConfig(
-    jobsConfigPath,
-    ref jobsConfig);
+        jobsConfigService.ValidateConfig(
+            jobsConfigPath,
+            ref jobsConfig);
 
-ArgumentNullException.ThrowIfNull(jobsConfig);
-ArgumentNullException.ThrowIfNull(jobsConfig.Jobs);
+        ArgumentNullException.ThrowIfNull(jobsConfig);
+        ArgumentNullException.ThrowIfNull(jobsConfig.Jobs);
 
-if (jobsConfig.Jobs.Count == 0)
-{
-    throw new InvalidOperationException(
-        "No automation jobs were configured.");
-}
+        if (jobsConfig.Jobs.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "No automation jobs were configured.");
+        }
 
-logger.LogInformation(
-    "Loaded {JobCount} automation jobs.",
-    jobsConfig.Jobs.Count);
+        logger.LogInformation(
+            "Loaded {JobCount} automation jobs.",
+            jobsConfig.Jobs.Count);
 
-bool usePromptNavigation = jobsConfig.Jobs.OfType<GeminiJob>().Any(job => job.UsePromptNavigation);
-if (usePromptNavigation &&
-    (jobsConfig.Jobs.OfType<GeminiJob>().Any(job => !job.UsePromptNavigation) ||
-     args.Contains("--gemini-local-navigation", StringComparer.Ordinal)))
-    throw new InvalidOperationException("Run legacy Gemini jobs separately from protected prompt navigation.");
+        bool usePromptNavigation = jobsConfig.Jobs.OfType<GeminiJob>().Any(job => job.UsePromptNavigation);
+        if (usePromptNavigation &&
+            (jobsConfig.Jobs.OfType<GeminiJob>().Any(job => !job.UsePromptNavigation) ||
+             args.Contains("--gemini-local-navigation", StringComparer.Ordinal)))
+            throw new InvalidOperationException("Run legacy Gemini jobs separately from protected prompt navigation.");
 
 #endif
 
@@ -1611,11 +1667,7 @@ if (usePromptNavigation &&
             // 7.2. Production OCR infrastructure.
             // --------------------------------------------------------
 
-            services.AddOcrUtilityServices();
-            if (Environment.GetEnvironmentVariable("ISSUE59_PYTHON_OCR_ENABLED") == "1")
-                services.UseIssue59PythonOcr(ReadIssue59PythonOcrOptions());
-
-            services.AddAndroidOcrServices();
+            services.AddProductionOcrServices(pythonOcrOptions);
 
             // AddAndroidOcrServices already registers:
             // IFileSystem
@@ -1938,27 +1990,27 @@ if (usePromptNavigation &&
 
 #if AUTO_EXECUTE_TASKS
 
-// Read-only smoke tests must not register mutating AI tools.
-bool isReadOnlySmokeTest =
-    issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) || args.Contains("--issue61-export-review", StringComparer.Ordinal);
+            // Read-only smoke tests must not register mutating AI tools.
+            bool isReadOnlySmokeTest =
+                issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) || args.Contains("--issue61-export-review", StringComparer.Ordinal);
 
-if (!isReadOnlySmokeTest && !usePromptNavigation)
-{
-    // Production is always Protected. Direct AI clicking is permitted only
-    // when explicitly selected for a non-production development run.
-    geminiToolRegistry.RegisterAiClickTools(
-        aiClickMode,
-        isProductionAiRuntime,
-        () => clickService,
-        geminiWorkflowClickScope.ResolveClickTool,
-        isTrustedPlannerConfigured:
-            localGeminiNavigation || (!string.IsNullOrWhiteSpace(
-                Environment.GetEnvironmentVariable("PLANNER_TRUSTED_REQUEST_JSON"))
-            && !args.Contains("--issue50-smoke", StringComparer.Ordinal)));
+            if (!isReadOnlySmokeTest && !usePromptNavigation)
+            {
+                // Production is always Protected. Direct AI clicking is permitted only
+                // when explicitly selected for a non-production development run.
+                geminiToolRegistry.RegisterAiClickTools(
+                    aiClickMode,
+                    isProductionAiRuntime,
+                    () => clickService,
+                    geminiWorkflowClickScope.ResolveClickTool,
+                    isTrustedPlannerConfigured:
+                        localGeminiNavigation || (!string.IsNullOrWhiteSpace(
+                            Environment.GetEnvironmentVariable("PLANNER_TRUSTED_REQUEST_JSON"))
+                        && !args.Contains("--issue50-smoke", StringComparer.Ordinal)));
 
-    geminiToolRegistry.Register<WaitService>(
-        () => waitService);
-}
+                geminiToolRegistry.Register<WaitService>(
+                    () => waitService);
+            }
 
 #endif
 
@@ -2125,63 +2177,63 @@ if (!isReadOnlySmokeTest && !usePromptNavigation)
             }
             else
 #endif
-            if ((issue59Transition || !issue59ReadOnlyPlan) &&
-                !args.Contains("--issue50-smoke", StringComparer.Ordinal) &&
-                !string.IsNullOrWhiteSpace(plannerRequestPath))
-            {
-                string claimDirectory = RequirePlannerEnvironment("PLANNER_CLAIM_DIRECTORY");
-                string publicKeyPath = RequirePlannerEnvironment("PLANNER_TRUSTED_PUBLIC_KEY_PEM");
-                string reviewerId = RequirePlannerEnvironment("PLANNER_REVIEWER_ID");
-                string keyId = RequirePlannerEnvironment("PLANNER_KEY_ID");
-                string fingerprint = RequirePlannerEnvironment("PLANNER_PUBLIC_KEY_SPKI_SHA256");
-
-                IFileSystem plannerFileSystem = new FileSystem();
-                string absoluteClaimDirectory =
-                    plannerFileSystem.Path.GetFullPath(claimDirectory);
-                string absoluteRequestPath =
-                    plannerFileSystem.Path.GetFullPath(plannerRequestPath);
-
-                if (!plannerFileSystem.Directory.Exists(absoluteClaimDirectory))
-                    throw new InvalidOperationException(
-                        "Planner approval claim directory does not exist.");
-
-                if (issue59Transition == plannerFileSystem.File.Exists(absoluteRequestPath))
-                    throw new InvalidOperationException(
-                        issue59Transition
-                            ? "Use a new approval path for this transition."
-                            : "Planner trusted request JSON does not exist.");
-
-                TrustedReviewerKey trustedKey = LoadPlannerTrustedReviewerKey(
-                    plannerFileSystem, publicKeyPath, reviewerId, keyId, fingerprint);
-
-                // Issue #61 destination verification for the trusted planner.
-                string navigationTargetText = issue59Transition
-                    ? args[2].Trim() : RequirePlannerEnvironment("PLANNER_NAVIGATION_TARGET_TEXT").Trim();
-                string destinationText = issue59Transition
-                    ? args[3].Trim() : RequirePlannerEnvironment("PLANNER_NAVIGATION_DESTINATION_TEXT").Trim();
-                if (string.Equals(navigationTargetText, destinationText, StringComparison.Ordinal))
+                if ((issue59Transition || !issue59ReadOnlyPlan) &&
+                    !args.Contains("--issue50-smoke", StringComparer.Ordinal) &&
+                    !string.IsNullOrWhiteSpace(plannerRequestPath))
                 {
-                    throw new InvalidOperationException("Destination text must differ from the navigation target label.");
+                    string claimDirectory = RequirePlannerEnvironment("PLANNER_CLAIM_DIRECTORY");
+                    string publicKeyPath = RequirePlannerEnvironment("PLANNER_TRUSTED_PUBLIC_KEY_PEM");
+                    string reviewerId = RequirePlannerEnvironment("PLANNER_REVIEWER_ID");
+                    string keyId = RequirePlannerEnvironment("PLANNER_KEY_ID");
+                    string fingerprint = RequirePlannerEnvironment("PLANNER_PUBLIC_KEY_SPKI_SHA256");
+
+                    IFileSystem plannerFileSystem = new FileSystem();
+                    string absoluteClaimDirectory =
+                        plannerFileSystem.Path.GetFullPath(claimDirectory);
+                    string absoluteRequestPath =
+                        plannerFileSystem.Path.GetFullPath(plannerRequestPath);
+
+                    if (!plannerFileSystem.Directory.Exists(absoluteClaimDirectory))
+                        throw new InvalidOperationException(
+                            "Planner approval claim directory does not exist.");
+
+                    if (issue59Transition == plannerFileSystem.File.Exists(absoluteRequestPath))
+                        throw new InvalidOperationException(
+                            issue59Transition
+                                ? "Use a new approval path for this transition."
+                                : "Planner trusted request JSON does not exist.");
+
+                    TrustedReviewerKey trustedKey = LoadPlannerTrustedReviewerKey(
+                        plannerFileSystem, publicKeyPath, reviewerId, keyId, fingerprint);
+
+                    // Issue #61 destination verification for the trusted planner.
+                    string navigationTargetText = issue59Transition
+                        ? args[2].Trim() : RequirePlannerEnvironment("PLANNER_NAVIGATION_TARGET_TEXT").Trim();
+                    string destinationText = issue59Transition
+                        ? args[3].Trim() : RequirePlannerEnvironment("PLANNER_NAVIGATION_DESTINATION_TEXT").Trim();
+                    if (string.Equals(navigationTargetText, destinationText, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException("Destination text must differ from the navigation target label.");
+                    }
+
+                    services.AddScoped<global::OmniAppium.EngineUtilityServices.Services.Navigation.ITrustedNavigationDestinationVerifier>(sp =>
+                        new global::OmniAppium.EngineUtilityServices.Services.Navigation.TrustedNavigationDestinationVerifier(
+                            sp.GetRequiredService<IAndroidScreenObservationService>(),
+                            sp.GetRequiredService<global::OmniAppium.EngineUtilityServices.Services.OCR.IOcrPageVerificationService>(),
+                            (snapshot, targetId) => snapshot.Targets.Any(target =>
+                                string.Equals(target.Id, targetId, StringComparison.Ordinal) &&
+                                string.Equals(target.Text.Trim(), navigationTargetText, StringComparison.Ordinal))
+                                ? new[] { destinationText }
+                                : Array.Empty<string>(),
+                            TimeSpan.FromSeconds(15)));
+
+                    services.AddTrustedPlannerClick(
+                        [trustedKey],
+                        absoluteClaimDirectory,
+                        sp => new JsonPlannerTrustedClickRequestProvider(
+                            sp.GetRequiredService<IFileSystem>(),
+                            absoluteRequestPath));
                 }
-
-                services.AddScoped<global::OmniAppium.EngineUtilityServices.Services.Navigation.ITrustedNavigationDestinationVerifier>(sp =>
-                    new global::OmniAppium.EngineUtilityServices.Services.Navigation.TrustedNavigationDestinationVerifier(
-                        sp.GetRequiredService<IAndroidScreenObservationService>(),
-                        sp.GetRequiredService<global::OmniAppium.EngineUtilityServices.Services.OCR.IOcrPageVerificationService>(),
-                        (snapshot, targetId) => snapshot.Targets.Any(target =>
-                            string.Equals(target.Id, targetId, StringComparison.Ordinal) &&
-                            string.Equals(target.Text.Trim(), navigationTargetText, StringComparison.Ordinal))
-                            ? new[] { destinationText }
-                            : Array.Empty<string>(),
-                        TimeSpan.FromSeconds(15)));
-
-                services.AddTrustedPlannerClick(
-                    [trustedKey],
-                    absoluteClaimDirectory,
-                    sp => new JsonPlannerTrustedClickRequestProvider(
-                        sp.GetRequiredService<IFileSystem>(),
-                        absoluteRequestPath));
-            }
 
             // Legacy click routes remain blocked in production.
             services.AddProductionClickSecurity();
@@ -2481,10 +2533,10 @@ if (!isReadOnlySmokeTest && !usePromptNavigation)
 
             // Legacy startup requires IOcrClickService. Keep it out of
             // protected automatic execution and read-only smoke tests.
-            #if !AUTO_EXECUTE_TASKS && !GEMINI_READ_ONLY_SMOKE_TEST && !ISSUE48_CLICK_SMOKE_TEST
+#if !AUTO_EXECUTE_TASKS && !GEMINI_READ_ONLY_SMOKE_TEST && !ISSUE48_CLICK_SMOKE_TEST
             IGameStartupCoordinator startupCoordinator =
                 serviceProvider.GetRequiredService<IGameStartupCoordinator>();
-            #endif
+#endif
 
             logger.LogInformation(
                 "Production DI graph initialized successfully.");
@@ -2646,8 +2698,8 @@ if (!isReadOnlySmokeTest && !usePromptNavigation)
             logger.LogInformation(
                 "Game startup coordination completed; main screen is ready.");
 #else
-    logger.LogInformation(
-        "Skipping legacy game startup coordination for Gemini automation.");
+            logger.LogInformation(
+                "Skipping legacy game startup coordination for Gemini automation.");
 #endif
 
 #if AUTO_EXECUTE_TASKS
@@ -2786,38 +2838,38 @@ if (!isReadOnlySmokeTest && !usePromptNavigation)
 
 #if AUTO_EXECUTE_TASKS
 
-    var handlers =
-        new List<IJobHandler>
-        {
+            var handlers =
+                new List<IJobHandler>
+                {
             new WaitJobHandler(waitService),
             new ClickJobHandler(clickService),
             new ScreenshotJobHandler(screenshotService)
-        };
+                };
 
-    // The handler and registered click factory must share this workflow scope.
-    using IServiceScope automationWorkflowScope = serviceProvider.CreateScope();
-    using IDisposable automationClickScopeLease =
-        geminiWorkflowClickScope.Enter(automationWorkflowScope);
+            // The handler and registered click factory must share this workflow scope.
+            using IServiceScope automationWorkflowScope = serviceProvider.CreateScope();
+            using IDisposable automationClickScopeLease =
+                geminiWorkflowClickScope.Enter(automationWorkflowScope);
 
-    IGeminiJobHandler automationGeminiHandler =
-        automationWorkflowScope.ServiceProvider.GetRequiredService<
-            IGeminiJobHandler>();
+            IGeminiJobHandler automationGeminiHandler =
+                automationWorkflowScope.ServiceProvider.GetRequiredService<
+                    IGeminiJobHandler>();
 
-    handlers.Add(automationGeminiHandler);
+            handlers.Add(automationGeminiHandler);
 
-    IAutoTaskExecutionUtilityService executionService =
-        new AutoTaskExecutionUtilityService(
-            handlers);
+            IAutoTaskExecutionUtilityService executionService =
+                new AutoTaskExecutionUtilityService(
+                    handlers);
 
-    logger.LogInformation(
-        "Executing {JobCount} configured jobs.",
-        jobsConfig.Jobs.Count);
+            logger.LogInformation(
+                "Executing {JobCount} configured jobs.",
+                jobsConfig.Jobs.Count);
 
-    await executionService.ExecuteSequenceAsync(
-        jobsConfig.Jobs);
+            await executionService.ExecuteSequenceAsync(
+                jobsConfig.Jobs);
 
-    logger.LogInformation(
-        "Configured automation sequence completed.");
+            logger.LogInformation(
+                "Configured automation sequence completed.");
 
 #endif
         }

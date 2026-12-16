@@ -1,0 +1,6 @@
+{
+    "Provider": "Python",
+    "Python": {
+        "TimeoutSeconds": 180
+    }
+}
