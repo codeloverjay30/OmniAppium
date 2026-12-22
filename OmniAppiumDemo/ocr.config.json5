@@ -1,6 +1,7 @@
 {
     "Provider": "Python",
     "Python": {
-        "TimeoutSeconds": 180
+        "TimeoutSeconds": 180,
+        "EnableRegionRescan": true
     }
 }

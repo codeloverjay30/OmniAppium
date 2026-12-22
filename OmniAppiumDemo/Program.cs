@@ -55,6 +55,7 @@ using OmniAppium.EngineUtilityService.Services.Screenshots;
 using OmniAppium.EngineUtilityService.Services.Wait;
 using OmniAppium.EngineUtilityServices.Services.Grounding;
 using OmniAppium.LogServices;
+using OmniAppiumDemo.Configuration;
 using OmniAppiumDemo.DependencyInjection;
 using ReflectionUtilityServices;
 using System.IO.Abstractions;
@@ -239,55 +240,15 @@ public static class Program
         }
     }
 
-    private static OCRUtilityServices.Paddle.Python.PythonOcrProcessOptions ReadIssue59PythonOcrOptions()
+    private static PythonOcrProcessOptions LoadDiagnosticPythonOcrOptions()
     {
-        string executable = Environment.GetEnvironmentVariable("ISSUE59_PYTHON_EXECUTABLE")
-            ?? throw new InvalidOperationException("Set ISSUE59_PYTHON_EXECUTABLE.");
-        string script = Environment.GetEnvironmentVariable("ISSUE59_PYTHON_BRIDGE_SCRIPT")
-            ?? throw new InvalidOperationException("Set ISSUE59_PYTHON_BRIDGE_SCRIPT.");
-        return new(Path.GetFullPath(executable), Path.GetFullPath(script), TimeSpan.FromMinutes(3));
-    }
-
-    private static PythonOcrProcessOptions ReadPythonOcrOptions(
-    string ocrConfigPath,
-    string ocrEnvironmentConfigPath,
-    ILoggerFactoryBaseUtilityService loggerFactoryService,
-    ITransversalService transversalService)
-    {
-        OcrConfig ocrConfig = null!;
-
-        var ocrConfigService =
-            new ConfigService<OcrConfig>(loggerFactoryService)
-            {
-                TransversalService = transversalService
-            };
-
-        ocrConfigService.ValidateConfig(
-            ocrConfigPath,
-            ref ocrConfig);
-
-        ArgumentNullException.ThrowIfNull(ocrConfig);
-
-        OcrEnvironmentConfig environmentConfig = null!;
-
-        var environmentConfigService =
-            new ConfigService<OcrEnvironmentConfig>(
-                loggerFactoryService)
-            {
-                TransversalService = transversalService
-            };
-
-        environmentConfigService.ValidateConfig(
-            ocrEnvironmentConfigPath,
-            ref environmentConfig);
-
-        ArgumentNullException.ThrowIfNull(environmentConfig);
-
-        return new PythonOcrProcessOptions(
-            environmentConfig.Python.Executable,
-            environmentConfig.Python.BridgeScript,
-            TimeSpan.FromSeconds(
-                ocrConfig.Python.TimeoutSeconds));
+        using var loggerFactory = LoggerFactory.Create(builder => builder.AddConsole());
+        var loggerFactoryService = new LoggerFactoryBaseUtilityService(loggerFactory);
+        return PythonOcrOptionsLoader.Load(
+            Path.Combine(AppContext.BaseDirectory, "ocr.config.json5"),
+            Path.Combine(AppContext.BaseDirectory, "ocr.environment.config.json5"),
+            loggerFactoryService,
+            new DFSTransversalService());
     }
 
     private sealed record ScreenRegion(double X, double Y, double Width, double Height)
@@ -578,7 +539,7 @@ public static class Program
             if (activityTemplateMatch)
             {
                 var services = new ServiceCollection();
-                services.UseIssue59PythonOcr(ReadIssue59PythonOcrOptions());
+                services.UseIssue59PythonOcr(LoadDiagnosticPythonOcrOptions());
                 using var provider = services.BuildServiceProvider();
                 var ocr = provider.GetRequiredService<OCRUtilityServices.Services.IOCRUtilityService>();
                 var result = await ocr.RecognizeRegionAsync(activity, ToOriginalPixels(region, activityFrame), "zh-TW");
@@ -1008,9 +969,10 @@ public static class Program
     /// <summary>
     /// Initializes the Appium demo and runs the selected smoke test or automation mode.
     /// </summary>
-    private static Issue63Navigation CreateIssue63Runner(Issue63Navigation.Route route)
+    private static Issue63Navigation CreateIssue63Runner(
+        Issue63Navigation.Route route, PythonOcrProcessOptions options)
     {
-        var runner = new OCRUtilityServices.Paddle.Python.PythonOcrProcessRunner(ReadIssue59PythonOcrOptions());
+        var runner = new OCRUtilityServices.Paddle.Python.PythonOcrProcessRunner(options);
         return new Issue63Navigation(route, runner);
     }
 
@@ -1027,7 +989,7 @@ public static class Program
             try
             {
                 var route = await Issue63Navigation.LoadAsync(args[1]);
-                return await CreateIssue63Runner(route).ReplayAsync(args[2..]);
+                return await CreateIssue63Runner(route, LoadDiagnosticPythonOcrOptions()).ReplayAsync(args[2..]);
             }
             catch (Exception error)
             {
@@ -1118,7 +1080,7 @@ public static class Program
             bool IsActivityBadge(double x, double y) => x >= 1630 && x < 1710 && y >= 65 && y < 135;
             var services = new ServiceCollection();
             services.AddLogging();
-            services.UseIssue59PythonOcr(ReadIssue59PythonOcrOptions());
+            services.UseIssue59PythonOcr(LoadDiagnosticPythonOcrOptions());
             services.AddIssue59RedDotExploration();
             using var provider = services.BuildServiceProvider();
             if (args.Length == 3)
@@ -1178,7 +1140,7 @@ public static class Program
                 return 2;
             }
 
-            var options = ReadIssue59PythonOcrOptions();
+            var options = LoadDiagnosticPythonOcrOptions();
             var ocr = new OCRUtilityServices.Paddle.Python.PythonOcrUtilityService(
                 new FileSystem(), new OCRUtilityServices.Paddle.Python.PythonOcrProcessRunner(options));
             return await VerifyPouchDestinationAsync(ocr, await File.ReadAllBytesAsync(args[1]), default)
@@ -1201,7 +1163,7 @@ public static class Program
             }
 
             var smokeServices = new ServiceCollection();
-            smokeServices.UseIssue59PythonOcr(ReadIssue59PythonOcrOptions());
+            smokeServices.UseIssue59PythonOcr(LoadDiagnosticPythonOcrOptions());
             Issue59DiagnosticRunner? diagnosticRunner = null;
             smokeServices.AddSingleton<OCRUtilityServices.Paddle.Python.IPythonOcrProcessRunner>(provider =>
                 diagnosticRunner = new Issue59DiagnosticRunner(new OCRUtilityServices.Paddle.Python.PythonOcrProcessRunner(
@@ -1464,7 +1426,7 @@ public static class Program
         }
 
         PythonOcrProcessOptions pythonOcrOptions =
-            ReadPythonOcrOptions(
+            PythonOcrOptionsLoader.Load(
                 ocrConfigPath,
                 ocrEnvironmentConfigPath,
                 loggerFactoryService,
@@ -1928,7 +1890,7 @@ public static class Program
 #if DEBUG
             if (issue63Route is not null)
             {
-                return await CreateIssue63Runner(issue63Route).RunAsync(
+                return await CreateIssue63Runner(issue63Route, pythonOcrOptions).RunAsync(
                     () => screenshotService.CaptureScreenshotBytes(),
                     () =>
                     {
@@ -2139,7 +2101,7 @@ public static class Program
                     };
                 }
 
-                var regionalOptions = useChallengeRegion || usePouchRegion ? ReadIssue59PythonOcrOptions() : null;
+                var regionalOptions = useChallengeRegion || usePouchRegion ? pythonOcrOptions : null;
                 services.Replace(ServiceDescriptor.Singleton<IAndroidScreenObservationService>(sp =>
                     new LocalGeminiScreenObservation(
                         sp.GetRequiredService<IScreenshotService>(),
@@ -2448,12 +2410,6 @@ public static class Program
 
                 if (args.Contains("--bottom-navigation", StringComparer.Ordinal))
                 {
-                    if (Environment.GetEnvironmentVariable("ISSUE59_PYTHON_OCR_ENABLED") != "1")
-                    {
-                        logger.LogError("Set ISSUE59_PYTHON_OCR_ENABLED=1 for Issue 59 bottom navigation.");
-                        return 2;
-                    }
-
                     string? readinessPath = Environment.GetEnvironmentVariable("ISSUE59_SCREEN_READINESS_JSON");
                     if (string.IsNullOrWhiteSpace(readinessPath))
                     {
