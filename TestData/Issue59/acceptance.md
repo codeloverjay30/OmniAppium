@@ -9,7 +9,7 @@
 
 ## 真機底部導覽徽章歸屬
 
-原始紀錄為「貼上的文字 (1)(20261124-034123).txt」。以下為當次在 repo 根目錄執行的 PowerShell 指令。
+原始紀錄為「貼上的文字 (1)(20261124-034123).txt」。以下為當次在 repo 根目錄執行的 PowerShell 指令（歷史證據，非 Issue #67 遷移後的操作方式；新版指令見文末）。
 
 ```powershell
 $env:ISSUE59_PYTHON_OCR_ENABLED = '1'
@@ -71,3 +71,25 @@ Regression process exit code: 0
 ## 證據範圍
 
 現有真機紀錄確認徽章歸屬成功，但未記錄 `ISSUE59_SCREEN_READINESS_JSON` 或目標畫面通過就緒判定的結果。這兩份輸出可分別作為真機徽章歸屬與就緒逾時的驗收證據。「啟用就緒判定後，真機畫面成功進入徽章驗證」的紀錄目前尚未找到。兩次執行的 commit SHA 未確認。
+
+## Issue #67 遷移後的回歸操作方式
+
+以下是新版組態的操作指引，不代表已重新執行或通過 2026-11-24 的驗收項目。
+
+在 `OmniAppiumDemo/ocr.config.json5` 設定 `Provider` 為 `Python`、`Python.EnableRegionRescan` 為 `true`，並設定適當的 `Python.TimeoutSeconds`。在 `OmniAppiumDemo/ocr.environment.config.json5` 設定本機 Python 執行檔及 `issue59_paddleocr_bridge_rescan.py` 的實際路徑。使用支援 Rescan 選項的 OCRUtilityServices 3.2.0 或相容版本，先完成套件還原。無須手動設定舊 Python OCR 環境變數。
+
+在 repo 根目錄執行區域 OCR 回歸（原有標籤及倒數計時兩項）：
+
+```powershell
+& '.\TestData\Issue59\Invoke-RegionalOcrRegression.ps1'
+```
+
+兩項 CLI 結束代碼都必須為 0，才能判定此次區域 OCR 回歸通過。腳本會先建置 Demo，以更新輸出目錄的組態。
+
+真機底部導覽徽章回歸（須備妥 Appium、裝置及既有就緒設定）：
+
+```powershell
+dotnet run --project '.\OmniAppiumDemo\OmniAppiumDemo.csproj' -- --issue59-smoke --bottom-navigation
+```
+
+既有畫面就緒判定與安全驗收條件維持不變。應另行保存本次執行的 log、截圖及結束代碼，不以歷史紀錄代替新版回歸證據。
