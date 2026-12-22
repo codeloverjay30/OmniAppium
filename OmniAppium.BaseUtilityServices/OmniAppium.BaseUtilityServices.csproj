@@ -40,4 +40,8 @@
   <ItemGroup>
     <PackageReference Include="CustomDataAnnotations" />
   </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.IO.Abstractions" />
+  </ItemGroup>
 </Project>
