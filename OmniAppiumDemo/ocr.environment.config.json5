@@ -1,6 +1,6 @@
 {
     "Python": {
         "Executable": "D:/workspace/models/PaddleOCR/.venv-evaluation/Scripts/python.exe",
-        "BridgeScript": "D:/workspace/utility_packages/modules/OCR/OCRUtilityServices/python/issue59_paddleocr_bridge.py"
+        "BridgeScript": "D:/workspace/utility_packages/modules/OCR/OCRUtilityServices/python/issue59_paddleocr_bridge_rescan.py"
     }
 }
