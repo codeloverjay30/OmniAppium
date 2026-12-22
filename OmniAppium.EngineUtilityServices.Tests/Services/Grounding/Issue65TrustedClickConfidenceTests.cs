@@ -10,6 +10,10 @@ using OmniAppium.EngineUtilityServices.Services.Click;
 using OmniAppium.EngineUtilityServices.Services.Grounding;
 using OmniAppium.EngineUtilityServices.Services.OCR;
 using OmniAppiumDemo.DependencyInjection;
+using OmniAppiumDemo.Configuration;
+using LoggerFactoryUtilityServices;
+using Microsoft.Extensions.Logging;
+using TransversalUtilityServices;
 using Issue59.Contract;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
@@ -91,15 +95,19 @@ public sealed class Issue65TrustedClickConfidenceTests
     [Fact]
     public async Task Existing_image_runs_python_provenance_through_json_provider_and_trusted_click()
     {
-        string? python = Environment.GetEnvironmentVariable("ISSUE59_PYTHON_EXECUTABLE");
-        string? bridge = Environment.GetEnvironmentVariable("ISSUE59_PYTHON_BRIDGE_SCRIPT");
-        if (string.IsNullOrWhiteSpace(python) || string.IsNullOrWhiteSpace(bridge))
-            throw Xunit.Sdk.SkipException.ForSkip(
-                "Set ISSUE59_PYTHON_EXECUTABLE and ISSUE59_PYTHON_BRIDGE_SCRIPT to run OCR integration.");
+        string repositoryRoot = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string configDirectory = Path.Combine(repositoryRoot, "OmniAppiumDemo");
+        using var loggerFactory = LoggerFactory.Create(_ => { });
+        var loggerFactoryService = new LoggerFactoryBaseUtilityService(loggerFactory);
+        var options = PythonOcrOptionsLoader.Load(
+            Path.Combine(configDirectory, "ocr.config.json5"),
+            Path.Combine(configDirectory, "ocr.environment.config.json5"),
+            loggerFactoryService,
+            new DFSTransversalService());
 
-        string imagePath = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..",
-            "TestData", "Issue59", "01-baseline", "original.png"));
+        string imagePath = Path.Combine(repositoryRoot,
+            "TestData", "Issue59", "01-baseline", "original.png");
         var fileSystem = new System.IO.Abstractions.FileSystem();
         byte[] sourceImage = fileSystem.File.ReadAllBytes(imagePath);
         using var crop = SixLabors.ImageSharp.Image.Load<Rgb24>(sourceImage);
@@ -108,8 +116,13 @@ public sealed class Issue65TrustedClickConfidenceTests
         using var imageStream = new MemoryStream();
         crop.SaveAsPng(imageStream);
 
-        var runner = new PythonOcrProcessRunner(
-            new PythonOcrProcessOptions(python, bridge, TimeSpan.FromMinutes(3)));
+        Console.WriteLine($"[Issue67] ConfigDirectory={configDirectory}");
+        Console.WriteLine($"[Issue67] PythonExecutable={options.PythonExecutable}");
+        Console.WriteLine($"[Issue67] BridgeScript={options.ScriptPath}");
+        Console.WriteLine($"[Issue67] TimeoutSeconds={options.Timeout.TotalSeconds}");
+        Console.WriteLine($"[Issue67] Image={imagePath}; Crop={crop.Width}x{crop.Height}");
+
+        var runner = new PythonOcrProcessRunner(options);
         var ocr = new PythonOcrUtilityService(fileSystem, runner);
         var androidOcr = new AndroidScreenOcrService(
             Mock.Of<OmniAppium.EngineUtilityService.Services.Screenshots.IScreenshotService>(),
@@ -117,8 +130,22 @@ public sealed class Issue65TrustedClickConfidenceTests
             Mock.Of<LoggerFactoryUtilityServices.ILoggerFactoryBaseUtilityService>());
         OcrRecognitionResult recognition = await androidOcr.RecognizeWithProvenanceAsync(
             imageStream.ToArray(), TestContext.Current.CancellationToken);
+        Console.WriteLine($"[Issue67] OCR text={recognition.Result.Text}");
+        foreach (var line in recognition.Result.Lines)
+            Console.WriteLine($"[Issue67] OCR line={line.Text}; Bounds=({line.Bounds.TopLeft.X}, {line.Bounds.TopLeft.Y})-({line.Bounds.BottomRight.X}, {line.Bounds.BottomRight.Y})");
+        Console.WriteLine("[Issue67] Provenance=" + JsonSerializer.Serialize(
+            recognition.Provenance, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+            }));
+
         OcrGroundedSnapshot snapshot = new OcrGroundedSnapshotFactory().Create(
             "issue65-existing-image", recognition.Result, recognition.Provenance);
+        Console.WriteLine($"[Issue67] Snapshot targets={snapshot.Targets.Count()}");
+        foreach (var item in snapshot.Targets)
+            Console.WriteLine($"[Issue67] Target={item.Text}; Confidence={item.Confidence}; Bounds=({item.Bounds.TopLeft.X}, {item.Bounds.TopLeft.Y})-({item.Bounds.BottomRight.X}, {item.Bounds.BottomRight.Y})");
+
         OcrGroundedTarget target = snapshot.Targets.Should().ContainSingle(
             item => item.Text == "限時禮包").Which;
         target.Confidence.Should().BeGreaterThan(0.99);
