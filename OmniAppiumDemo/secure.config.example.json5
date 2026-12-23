@@ -1,0 +1,4 @@
+{
+  // API_KEY is required for Gemini. Run Set-GeminiKey.ps1 instead of editing this file.
+  "API_KEY": ""
+}

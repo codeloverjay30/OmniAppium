@@ -697,6 +697,10 @@ repomix.config.json
 !*Demo/**/*.json5
 !*Demo/**/*.json
 
+# Keep these after the Demo JSON allow-list.
+secure.config.json5
+*.dpapi
+
 ### --------------------------------------------------------------------------------------------------------- ###
 ### --- THESE ENTRIES ARE SPECIFIC (AND IT PROVIDES FOR CONFIGURATION OF SUBCONATINER UNDER THIS CONTAINER) --- ###
 ### --- AND THUS HARDCODED --- ###

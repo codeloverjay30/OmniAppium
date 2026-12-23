@@ -982,7 +982,7 @@ public static class Program
         {
             if (args.Length != 6)
             {
-                Console.Error.WriteLine("Usage: --issue63-replay <route.json> <city> <trials> <shu> <preparation>");
+                Console.Error.WriteLine("Usage: --issue63-replay <route.json> <city> <trials> <national-trial> <preparation>");
                 return 2;
             }
 
@@ -1244,9 +1244,6 @@ public static class Program
 
         string jobsConfigPath =
             Path.Combine(appDir, "jobs.config.json5");
-
-        string geminiSecureConfigPath =
-            Path.Combine(appDir, "secure.config.json5");
 
         string geminiConfigPath =
             Path.Combine(appDir, "gemini.config.json5");
@@ -1862,20 +1859,7 @@ public static class Program
                         loggerFactoryService,
                         true));
 
-            IAiConfigService aiConfigService =
-                new AiConfigService
-                {
-                    AiConfigPath = geminiSecureConfigPath
-                };
-
-            string geminiApiKey =
-                aiConfigService.GetApiKey();
-
-            ArgumentException.ThrowIfNullOrWhiteSpace(
-                geminiApiKey);
-
-            using var httpClient =
-                new HttpClient();
+            using var httpClient = GeminiCredential.CreateClient();
 
             IGeminiApiClient geminiApiClient =
                 new GeminiApiClient(
@@ -1883,7 +1867,8 @@ public static class Program
                     true)
                 {
                     HttpClient = httpClient,
-                    ApiKey = geminiApiKey,
+                    // The SDK appends this property to the URL. Authenticate via header only.
+                    ApiKey = string.Empty,
                     ApiOptions = geminiApiOptions
                 };
 

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="OmniAppium.EngineUtilityServices.Tests" />
     <PackageReference Include="TransversalUtilityServices" />
     <PackageReference Include="SerilogHelperServices" />
   </ItemGroup>
@@ -41,9 +42,8 @@
     <None Update="jobs.config.json5">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
-    <None Update="secure.config.json5">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </None>
+    <None Remove="secure.config.json5" />
+    <None Update="secure.config.example.json5" CopyToOutputDirectory="PreserveNewest" />
     <None Update="tasks.config.json5">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
