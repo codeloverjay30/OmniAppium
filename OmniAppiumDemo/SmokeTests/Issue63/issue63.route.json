@@ -7,9 +7,14 @@
       "Destination": "武將試練"
     },
     {
-      "Target": "蜀國試練",
-      "TargetRegion": { "X": 195, "Y": 830, "Width": 595, "Height": 90 },
-      "Destination": "蜀國試練"
+      "TrialTitles": ["魏國試練", "蜀國試練", "吳國試練", "群雄試練"],
+      "TargetRegion": { "X": 190, "Y": 390, "Width": 1955, "Height": 556 },
+      "TrialRegions": [
+        { "X": 190, "Y": 390, "Width": 600, "Height": 168 },
+        { "X": 190, "Y": 778, "Width": 600, "Height": 168 },
+        { "X": 1545, "Y": 390, "Width": 600, "Height": 168 },
+        { "X": 1545, "Y": 778, "Width": 600, "Height": 168 }
+      ]
     },
     {
       "Target": "挑戰",

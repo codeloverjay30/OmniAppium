@@ -8,6 +8,7 @@
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../OmniAppiumDemo/SmokeTests/Issue63/issue63.route.json" Link="issue63.route.json" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Moq" />
     <PackageReference Include="FluentAssertions" />
   </ItemGroup>

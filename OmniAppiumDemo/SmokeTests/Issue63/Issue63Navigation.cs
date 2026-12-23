@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AiUtility.GeminiUtilityServices.Models;
 using AiUtility.GeminiUtilityServices.Services;
 using Issue59.Contract;
@@ -30,7 +31,8 @@ internal sealed class Issue63Navigation
             line.Bounds.BottomRight.X <= X + Width && line.Bounds.BottomRight.Y <= Y + Height;
     }
 
-    public sealed record Step(string Target, Region TargetRegion, string Destination);
+    public sealed record Step(Region TargetRegion, string Target = "", string Destination = "",
+        string[]? TrialTitles = null, Region[]? TrialRegions = null);
     public sealed record Route(Region TitleRegion, Step[] Steps);
 
     private readonly Route _route;
@@ -42,21 +44,46 @@ internal sealed class Issue63Navigation
         _ocrRunner = ocrRunner;
     }
 
-    public static async Task<Route> LoadAsync(string path)
+    public static async Task<Route> LoadAsync(string path) =>
+        ParseRoute(await File.ReadAllTextAsync(path));
+
+    internal static Route ParseRoute(string json)
     {
-        var route = JsonSerializer.Deserialize<Route>(await File.ReadAllTextAsync(path));
+        var route = JsonSerializer.Deserialize<Route>(json);
         if (route is not { TitleRegion: { IsValid: true }, Steps.Length: 3 } ||
             route.TitleRegion.X > 175 || route.TitleRegion.Y > 30 ||
             route.TitleRegion.X + route.TitleRegion.Width > 600 ||
             route.TitleRegion.Y + route.TitleRegion.Height > 150 ||
             route.Steps.Any(step => step is not { TargetRegion: { IsValid: true } } ||
                 step.TargetRegion.Y < route.TitleRegion.Y + route.TitleRegion.Height) ||
-            !route.Steps.Select(step => (step.Target, step.Destination)).SequenceEqual(
-                new[] { ("試練塔", "武將試練"), ("蜀國試練", "蜀國試練"), ("挑戰", "戰前準備") }))
+            route.Steps[0] is not { Target: "試練塔", Destination: "武將試練", TrialTitles: null, TrialRegions: null } ||
+            route.Steps[2] is not { Target: "挑戰", Destination: "戰前準備", TrialTitles: null, TrialRegions: null })
         {
             throw new InvalidDataException("Expected the three Issue #63 steps and a top-left title region.");
         }
 
+        // Older routes specify a single trial using Target and Destination.
+        var card = route.Steps[1];
+        if (card.TrialTitles is null && card.Target == card.Destination)
+            card = card with { TrialTitles = [card.Target], Target = "", Destination = "" };
+
+        if (card.Target != "" || card.Destination != "" ||
+            card.TrialTitles is not { Length: > 0 } titles ||
+            titles.Any(title => title is null || title == route.Steps[0].Destination ||
+                !Regex.IsMatch(title, @"\A[\u4e00-\u9fff]{1,4}試練\z")) ||
+            titles.Distinct(StringComparer.Ordinal).Count() != titles.Length)
+            throw new InvalidDataException("Expected unique trial titles or one matching trial target and destination.");
+
+        var area = card.TargetRegion;
+        if (card.TrialRegions is not { Length: 4 } regions ||
+            regions.Any(r => r is not { IsValid: true } || r.Width != regions[0].Width ||
+                r.Height != regions[0].Height || r.X < area.X || r.Y < area.Y ||
+                r.X + r.Width > area.X + area.Width || r.Y + r.Height > area.Y + area.Height) ||
+            regions.Any(a => regions.Count(b => a.X < b.X + b.Width && b.X < a.X + a.Width &&
+                a.Y < b.Y + b.Height && b.Y < a.Y + a.Height) != 1))
+            throw new InvalidDataException("Expected four equal, non-overlapping TrialRegions containing status and title.");
+
+        route.Steps[1] = card;
         return route;
     }
 
@@ -71,10 +98,10 @@ internal sealed class Issue63Navigation
 
         for (int i = 0; i < _route.Steps.Length; i++)
         {
-            var step = _route.Steps[i];
-            if (await FindTargetAsync(images[i], step, timeout.Token) is null ||
-                await HasTitleAsync(images[i], step.Destination, timeout.Token) ||
-                !await HasTitleAsync(images[i + 1], step.Destination, timeout.Token))
+            var match = await FindTargetAsync(images[i], _route.Steps[i], timeout.Token);
+            if (match is not { } found ||
+                await HasTitleAsync(images[i], found.Step.Destination, timeout.Token) ||
+                !await HasTitleAsync(images[i + 1], found.Step.Destination, timeout.Token))
             {
                 Console.Error.WriteLine($"Replay failed at step {i + 1}. DispatchAttempts=0");
                 return 2;
@@ -98,24 +125,26 @@ internal sealed class Issue63Navigation
         Console.WriteLine($"Issue #63 evidence: {directory}");
         int attempts = 0;
         bool completed = false;
+        string? previousTitle = null;
 
         try
         {
             for (int i = 0; i < _route.Steps.Length; i++)
             {
-                var step = _route.Steps[i];
+                var configured = _route.Steps[i];
                 string prefix = $"step-{i + 1}";
-                Console.WriteLine($"{prefix}: Target={step.Target}; ExpectedTitle={step.Destination}");
                 byte[] source = capture();
                 using var frame = Decode(source);
                 await File.WriteAllBytesAsync(Path.Combine(directory, prefix + "-source.png"), source, token);
 
-                if ((i > 0 && !await HasTitleAsync(source, _route.Steps[i - 1].Destination, token)) ||
-                    await HasTitleAsync(source, step.Destination, token))
+                if (previousTitle != null && !await HasTitleAsync(source, previousTitle, token))
                     throw new InvalidOperationException($"{prefix}: source page check failed.");
 
-                var target = await FindTargetAsync(source, step, token)
+                var (step, target) = await FindTargetAsync(source, configured, token)
                     ?? throw new InvalidOperationException($"{prefix}: expected exactly one target.");
+                Console.WriteLine($"{prefix}: Target={step.Target}; ExpectedTitle={step.Destination}");
+                if (await HasTitleAsync(source, step.Destination, token))
+                    throw new InvalidOperationException($"{prefix}: already on destination page.");
 
                 if (!await ConfirmWithGeminiAsync(gemini, frame, step, target, token))
                     throw new InvalidOperationException($"{prefix}: Gemini did not confirm the target.");
@@ -124,12 +153,14 @@ internal sealed class Issue63Navigation
                 byte[] before = capture();
                 using var currentFrame = Decode(before);
                 await File.WriteAllBytesAsync(Path.Combine(directory, prefix + "-before.png"), before, token);
-                if ((i > 0 && !await HasTitleAsync(before, _route.Steps[i - 1].Destination, token)) ||
+                if ((previousTitle != null && !await HasTitleAsync(before, previousTitle, token)) ||
                     await HasTitleAsync(before, step.Destination, token))
                     throw new InvalidOperationException($"{prefix}: the source page changed.");
 
-                var fresh = await FindTargetAsync(before, step, token)
+                var (freshStep, fresh) = await FindTargetAsync(before, configured, token)
                     ?? throw new InvalidOperationException($"{prefix}: target is missing or ambiguous on the new screenshot.");
+                if (freshStep.Target != step.Target || freshStep.TargetRegion != step.TargetRegion)
+                    throw new InvalidOperationException($"{prefix}: target changed after confirmation.");
                 var approved = target.Bounds;
                 var center = fresh.Bounds.Center;
                 var currentViewport = viewport();
@@ -167,7 +198,8 @@ internal sealed class Issue63Navigation
                 }
                 while (!await HasTitleAsync(after, step.Destination, verification.Token));
 
-                Console.WriteLine($"{prefix}: DestinationVerified=true; Title={step.Destination}");
+                previousTitle = step.Destination;
+                Console.WriteLine($"{prefix}: DestinationVerified=true; Title={previousTitle}");
             }
 
             completed = true;
@@ -184,11 +216,21 @@ internal sealed class Issue63Navigation
         }
     }
 
-    private async Task<OcrResult> RecognizeRegionAsync(byte[] image, Region region, CancellationToken token)
+    private async Task<OcrResult> RecognizeRegionAsync(byte[] image, Region region, CancellationToken token,
+        Region[]? cards = null)
     {
         token.ThrowIfCancellationRequested();
         using var frame = Decode(image);
-        using var crop = new Mat(frame, region.ToRect());
+        Region[] parts = cards ?? [region];
+        int width = parts[0].Width, height = parts[0].Height;
+        // All strips come from the same frame, without scaling. One bridge invocation per observation.
+        using var crop = new Mat(height * parts.Length, width, frame.Type());
+        for (int i = 0; i < parts.Length; i++)
+        {
+            using var source = new Mat(frame, parts[i].ToRect());
+            using var strip = new Mat(crop, new Rect(0, i * height, width, height));
+            source.CopyTo(strip);
+        }
         if (!Cv2.ImEncode(".png", crop, out byte[] png))
             throw new InvalidOperationException("Could not encode the Issue #63 OCR region.");
 
@@ -199,7 +241,7 @@ internal sealed class Issue63Navigation
             string json = await _ocrRunner.RunAsync(path, token);
             token.ThrowIfCancellationRequested();
             var envelope = OcrContractReader.Read(json);
-            if (envelope.ImageWidth != region.Width || envelope.ImageHeight != region.Height)
+            if (envelope.ImageWidth != crop.Width || envelope.ImageHeight != crop.Height)
                 throw new InvalidDataException("Issue #63 OCR response dimensions do not match the crop.");
 
             // The contract reader validates provenance and crop-local bounds. For
@@ -208,9 +250,14 @@ internal sealed class Issue63Navigation
             var lines = envelope.ResolvedTextInstances.Select(instance =>
             {
                 var bounds = instance.Bounds;
+                int strip = (int)(bounds.Top / height);
+                if (strip < 0 || strip >= parts.Length || bounds.Bottom > (strip + 1) * height)
+                    throw new InvalidDataException("OCR detection crosses card boundaries.");
+                var origin = parts[strip];
+                int offsetY = origin.Y - strip * height;
                 return new OcrTextLine(instance.Text, new OcrRectangle(
-                    new OcrPoint(bounds.Left + region.X, bounds.Top + region.Y),
-                    new OcrPoint(bounds.Right + region.X, bounds.Bottom + region.Y)));
+                    new OcrPoint(bounds.Left + origin.X, bounds.Top + offsetY),
+                    new OcrPoint(bounds.Right + origin.X, bounds.Bottom + offsetY)));
             }).ToArray();
             return new OcrResult(string.Join(Environment.NewLine, lines.Select(line => line.Text)), lines);
         }
@@ -220,23 +267,43 @@ internal sealed class Issue63Navigation
         }
     }
 
-    private async Task<OcrTextLine?> FindTargetAsync(byte[] image, Step step, CancellationToken token)
+    private async Task<(Step Step, OcrTextLine Line)?> FindTargetAsync(byte[] image, Step step, CancellationToken token)
     {
-        var result = await RecognizeRegionAsync(image, step.TargetRegion, token);
-        var matches = result.Lines.Where(line =>
-            step.TargetRegion.Contains(line) && MatchesTarget(line.Text?.Trim(), step.Target)).ToArray();
-        Console.WriteLine($"Target={step.Target}; Matches={matches.Length}; OCR={DescribeLines(result)}");
-        return matches.Length == 1 ? matches[0] : null;
+        var result = await RecognizeRegionAsync(image, step.TargetRegion, token, step.TrialRegions);
+        Console.WriteLine($"OCR={DescribeLines(result)}");
+        return ResolveTarget(step, result.Lines);
     }
 
-    private static bool MatchesTarget(string? text, string target)
+    internal static (Step Step, OcrTextLine Line)? ResolveTarget(Step step, IEnumerable<OcrTextLine> lines)
     {
-        if (text == target)
-            return true;
+        if (step.TrialTitles is not { } titles)
+        {
+            var exact = lines.Where(line => step.TargetRegion.Contains(line) &&
+                line.Text?.Trim() == step.Target).Take(2).ToArray();
+            return exact.Length == 1 ? (step, exact[0]) : null;
+        }
 
-        // The card OCR may include the current floor on the same line.
-        return target == "蜀國試練" && text is not null &&
-            System.Text.RegularExpressions.Regex.IsMatch(text, @"^蜀國試練\s*[:：]\s*[0-9]+\s*層$");
+        var all = lines.ToArray();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        (Step Step, OcrTextLine Line)? match = null;
+        foreach (var region in step.TrialRegions!)
+        {
+            var local = all.Where(region.Contains).OrderBy(line => line.Bounds.TopLeft.Y).ToArray();
+            if (local.Length != 2 || local[0].Bounds.BottomRight.Y > local[1].Bounds.TopLeft.Y)
+                return null;
+            string status = local[0].Text.Trim();
+            string title = Regex.Replace(local[1].Text.Trim(), @"\s*[:：]\s*[0-9]+\s*層\z", "");
+            if (!Regex.IsMatch(title, @"\A[\u4e00-\u9fff]{1,4}試練\z") || !seen.Add(title))
+                return null;
+            Console.WriteLine($"Trial={title}; Status={status}");
+            if (Regex.IsMatch(status, @"\A(?:明天|兩天後|三天後)開[啟放]\z"))
+                continue;
+            if (status is not ("今日開啟" or "今日開放") || match != null ||
+                !titles.Contains(title, StringComparer.Ordinal))
+                return null;
+            match = (step with { Target = title, Destination = title, TargetRegion = region }, local[1]);
+        }
+        return match;
     }
 
     private async Task<bool> HasTitleAsync(byte[] image, string title, CancellationToken token)
@@ -261,8 +328,8 @@ internal sealed class Issue63Navigation
             throw new InvalidOperationException("Could not encode the target crop.");
 
         var bounds = target.Bounds;
-        string targetDescription = step.Target == "蜀國試練"
-            ? "「蜀國試練」卡片的標籤，例如「蜀國試練：472層」。層數可以不同，層數是標籤的一部分。這張圖只包含卡片的標籤區，無須看見整張卡片。"
+        string targetDescription = step.TrialTitles != null
+            ? $"「{step.Target}」卡片的標籤（可含樓層），且同張卡片上方必須明確寫著「今日開啟」或「今日開放」。若為明天、其他天、未開放或無法辨識，請回覆 STOP。"
             : $"可點擊目標「{step.Target}」的標籤。";
         string prompt = $"圖片是一個遊戲畫面的裁切。請確認框 ({bounds.TopLeft.X - region.X}, " +
             $"{bounds.TopLeft.Y - region.Y}) 至 ({bounds.BottomRight.X - region.X}, {bounds.BottomRight.Y - region.Y}) " +
