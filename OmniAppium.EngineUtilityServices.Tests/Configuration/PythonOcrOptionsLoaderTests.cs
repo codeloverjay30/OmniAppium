@@ -1,6 +1,7 @@
 using FluentAssertions;
 using LoggerFactoryUtilityServices;
 using Microsoft.Extensions.Logging;
+using Moq;
 using OCRUtilityServices.Paddle.Python;
 using OmniAppium.ConfigUtilityServices.Models;
 using OmniAppiumDemo.Configuration;
@@ -15,11 +16,22 @@ public sealed class PythonOcrOptionsLoaderTests : IDisposable
         Path.GetTempPath(), "OmniAppium.PythonOcrOptionsLoaderTests", Guid.NewGuid().ToString("N"));
     private readonly ILoggerFactory _loggerFactory = LoggerFactory.Create(_ => { });
     private readonly ILoggerFactoryBaseUtilityService _loggerFactoryService;
+    private readonly Mock<ILogger> _log = new();
 
     public PythonOcrOptionsLoaderTests()
     {
         Directory.CreateDirectory(_directory);
+        var provider = new Mock<ILoggerProvider>();
+        provider.Setup(x => x.CreateLogger(It.IsAny<string>())).Returns(_log.Object);
+        _loggerFactory.AddProvider(provider.Object);
         _loggerFactoryService = new LoggerFactoryBaseUtilityService(_loggerFactory);
+    }
+
+    private void AssertStartupError(string detail)
+    {
+        _log.Verify(x => x.Log(LogLevel.Error, It.IsAny<EventId>(),
+            It.IsAny<It.IsAnyType>(), It.Is<Exception?>(e => e != null && e.Message.Contains(detail)),
+            It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.AtLeastOnce);
     }
 
     [Theory]
@@ -54,6 +66,7 @@ public sealed class PythonOcrOptionsLoaderTests : IDisposable
 
         // Assert
         act.Should().Throw<ArgumentException>().WithMessage("configuration is not valid.");
+        AssertStartupError(missingSharedConfig ? config : environment);
     }
 
     [Fact]
@@ -67,6 +80,7 @@ public sealed class PythonOcrOptionsLoaderTests : IDisposable
 
         // Assert
         act.Should().Throw<ArgumentException>().WithMessage("configuration is not valid.");
+        AssertStartupError("TimeoutSeconds");
     }
 
     [Theory]
@@ -83,6 +97,7 @@ public sealed class PythonOcrOptionsLoaderTests : IDisposable
 
         // Assert
         act.Should().Throw<ArgumentException>().WithMessage("configuration is not valid.");
+        AssertStartupError(missingExecutable ? executable : bridge);
     }
 
     private PythonOcrProcessOptions Load(string config, string environment)

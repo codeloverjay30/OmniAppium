@@ -13,6 +13,7 @@ using OmniAppiumDemo.DependencyInjection;
 using OmniAppiumDemo.Configuration;
 using LoggerFactoryUtilityServices;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 using TransversalUtilityServices;
 using Issue59.Contract;
 using SixLabors.ImageSharp;
@@ -122,8 +123,10 @@ public sealed class Issue65TrustedClickConfidenceTests
         Console.WriteLine($"[Issue67] TimeoutSeconds={options.Timeout.TotalSeconds}");
         Console.WriteLine($"[Issue67] Image={imagePath}; Crop={crop.Width}x{crop.Height}");
 
-        var runner = new PythonOcrProcessRunner(options);
-        var ocr = new PythonOcrUtilityService(fileSystem, runner);
+        using var services = new ServiceCollection().AddLogging()
+            .AddProductionOcrServices(options).BuildServiceProvider();
+        var ocr = services.GetRequiredService<IOCRUtilityService>();
+        ocr.Should().BeSameAs(services.GetRequiredService<IProvenanceAwareOcrUtilityService>());
         var androidOcr = new AndroidScreenOcrService(
             Mock.Of<OmniAppium.EngineUtilityService.Services.Screenshots.IScreenshotService>(),
             ocr,
@@ -192,6 +195,44 @@ public sealed class Issue65TrustedClickConfidenceTests
         authorization.ReceivedConfidence.Should().Be(checked((float)target.Confidence));
         click.Verify(service => service.ClickAbsolute(It.IsAny<double>(), It.IsAny<double>()),
             Times.Once);
+    }
+
+    [Theory]
+    [InlineData(true, TrustedClickExecutionStatus.RejectedBeforeConsumption)]
+    [InlineData(false, TrustedClickExecutionStatus.RejectedAlreadyConsumed)]
+    public async Task High_confidence_cannot_override_stale_snapshot_or_consumed_approval(
+        bool stale, TrustedClickExecutionStatus expected)
+    {
+        var click = new Mock<IClickService>(MockBehavior.Strict);
+        var gate = new Mock<ITrustedApprovalExecutionGate>(MockBehavior.Strict);
+        var authorization = new CapturingGroundedClickAuthorizationService();
+        var snapshot = new OcrGroundedSnapshot("original", new[]
+        {
+            new OcrGroundedTarget("target", "Continue", Rectangle.FromXYWH(1, 2, 30, 12), "ocr", 0.999)
+        });
+        var freshness = new OcrGroundedSnapshotFreshnessGuard();
+        freshness.MarkCurrent(snapshot.SnapshotId);
+        if (stale)
+            freshness.MarkCurrent("newer");
+        var now = DateTimeOffset.UtcNow;
+        var approval = new TrustedReviewApprovalEvidence("reviewer", "key", "r", "a", "s",
+            now, now.AddMinutes(1), "signature");
+        var request = new TrustedGroundedClickRequest(snapshot, "target", approval,
+            "review", "annotation", "screenshot", "r", "a", "s");
+        gate.Setup(x => x.ExecuteAsync(approval, "r", "a", "s",
+                It.IsAny<Func<CancellationToken, Task>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Approval has already been claimed."));
+        var sut = new TrustedGroundedClickService(click.Object, freshness, authorization, gate.Object);
+
+        var outcome = await sut.ExecuteWithOutcomeAsync(request, TestContext.Current.CancellationToken);
+
+        outcome.Status.Should().Be(expected);
+        outcome.DispatchAttempted.Should().BeFalse();
+        authorization.ReceivedConfidence.Should().Be(stale ? null : 0.999f);
+        gate.Verify(x => x.ExecuteAsync(approval, "r", "a", "s",
+            It.IsAny<Func<CancellationToken, Task>>(), It.IsAny<CancellationToken>()),
+            stale ? Times.Never() : Times.Once());
+        click.VerifyNoOtherCalls();
     }
 
     [Theory]
