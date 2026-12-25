@@ -710,6 +710,8 @@ secure.config.json5
 
 # templates
 ![Tt]emplates/
+/.ocr/
+/OmniAppiumDemo/ocr.environment.local.json5
 
 ### --------------------------------------------------------------------------------------------------------- ###
 ### --- END OF COMMENT --- ###

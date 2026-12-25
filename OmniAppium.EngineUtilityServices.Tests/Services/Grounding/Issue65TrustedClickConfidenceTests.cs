@@ -99,11 +99,14 @@ public sealed class Issue65TrustedClickConfidenceTests
         string repositoryRoot = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", ".."));
         string configDirectory = Path.Combine(repositoryRoot, "OmniAppiumDemo");
+        string environmentPath = Path.Combine(configDirectory, "ocr.environment.local.json5");
+        if (!File.Exists(environmentPath))
+            environmentPath = Path.Combine(configDirectory, "ocr.environment.config.json5");
         using var loggerFactory = LoggerFactory.Create(_ => { });
         var loggerFactoryService = new LoggerFactoryBaseUtilityService(loggerFactory);
         var options = PythonOcrOptionsLoader.Load(
             Path.Combine(configDirectory, "ocr.config.json5"),
-            Path.Combine(configDirectory, "ocr.environment.config.json5"),
+            environmentPath,
             loggerFactoryService,
             new DFSTransversalService());
 

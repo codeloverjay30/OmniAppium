@@ -57,9 +57,11 @@
     <None Update="ocr.config.json5">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
-    <None Update="ocr.environment.config.json5">
+    <None Update="ocr.environment.config.json5" Condition="!Exists('ocr.environment.local.json5')">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
+    <None Update="ocr.environment.local.json5" TargetPath="ocr.environment.config.json5"
+          CopyToOutputDirectory="Always" CopyToPublishDirectory="Never" />
   </ItemGroup>
   <ItemGroup>
     <None Update="Templates\**\*">

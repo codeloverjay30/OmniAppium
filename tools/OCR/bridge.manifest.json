@@ -1,0 +1,15 @@
+{
+  "version": "3.5.2",
+  "commit": "ab94893fd6df65af9fcc0e500d0b8090f5b98839",
+  "files": {
+    "issue59_paddleocr_bridge_rescan.py": "D6F6FCCBB5D357DCB00FA248D924749289FB2B71ED9F35ED24F32814EFEFC85B",
+    "verify_issue59_adaptive_text_segmentation.py": "A8071DC339FD4682D9BA8F0E05DBA71D330BCE7C8F2145069722EDF046AD6E2C"
+  },
+  "packages": {
+    "paddlepaddle": "3.3.1",
+    "paddleocr": "3.7.0",
+    "paddlex": "3.7.2",
+    "numpy": "2.3.5",
+    "Pillow": "13.0.0"
+  }
+}
