@@ -15,6 +15,7 @@ using OmniAppium.ConfigUtilityServices.Models;
 using OmniAppium.EngineUtilityService.Services.Wait;
 using OmniAppium.EngineUtilityService.Utilities;
 using OmniAppium.EngineUtilityServices.Models.Observation;
+using OmniAppium.EngineUtilityServices.Services.Grounding;
 using OmniAppium.EngineUtilityServices.Services.Navigation;
 using OmniAppium.EngineUtilityServices.Services.Observation;
 using OmniAppium.EngineUtilityServices.Services.Planner;
@@ -121,8 +122,11 @@ public sealed class GeminiNavigationPreflightTests
             .ReturnsAsync(frame);
 
         var planner = new Mock<IOcrGroundedPlannerExecutionScopeFactory>(MockBehavior.Strict);
+        var plannerScope = new Mock<IOcrGroundedPlannerExecutionScope>();
+        plannerScope.SetupGet(x => x.Snapshot)
+            .Returns(new OcrGroundedSnapshot("preflight-test", Array.Empty<OcrGroundedTarget>()));
         planner.Setup(x => x.CreateAsync(frame, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Mock.Of<IOcrGroundedPlannerExecutionScope>());
+            .ReturnsAsync(plannerScope.Object);
 
         var sessionResult = new StatusJsonModels();
         sessionResult.StatusList.Add(new StatusJsonModel { IsSuccess = true });
