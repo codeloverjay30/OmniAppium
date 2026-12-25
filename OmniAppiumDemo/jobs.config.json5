@@ -2,12 +2,12 @@
   "Jobs": [
     {
       "Type": "Gemini",
-      "JobName": "GeminiCityToPouchNavigationSmoke",
+      "JobName": "GeminiPromptNavigationSmoke",
+      "UsePromptNavigation": true,
       "RequiresNavigationVerification": true,
-      "Description": "Verify that Gemini taps the 隨心錦囊 entry once from 主城 and reaches the activity page.",
-      "UserTask": "從主城點擊一次隨心錦囊入口，確認進入隨心錦囊活動頁後停止。",
-      "Prompt": "若 Click 回傳 DestinationVerified: true，直接回報「已進入隨心錦囊」並停止。只有這個欄位為 true 才回報轉場成功。若為 false、null、缺少欄位或工具報錯，回報「無法確認轉場」並停止。收到 Click 結果後，不再呼叫 Wait 或再次點擊。",
-      "Timeout": 120000
+      "Description": "Verify that Prompt alone makes Gemini propose the first navigation step from 主城 page 2.",
+      "Prompt": "目標：進入戰前準備頁。完成標題「戰前準備」。路線提示：在主城點擊「試練塔」進入武將試練頁",
+      "Timeout": 300000
     }
   ]
 }
