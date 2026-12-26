@@ -978,6 +978,13 @@ public static class Program
 
     public static async Task<int> Main(string[] args)
     {
+#if !DEBUG
+        if (args.Contains("--prompt-navigation-dev-direct", StringComparer.Ordinal))
+        {
+            Console.Error.WriteLine("--prompt-navigation-dev-direct requires a Debug build.");
+            return 2;
+        }
+#endif
         if (args.FirstOrDefault() == Issue63Navigation.ReplayFlag)
         {
             if (args.Length != 6)
