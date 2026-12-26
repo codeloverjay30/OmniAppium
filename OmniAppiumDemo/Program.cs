@@ -1742,17 +1742,19 @@ public static class Program
                     MaximumCenterMovement = 0.02,
                     RequiredConsecutiveMatches = 2,
                     SampleInterval = TimeSpan.FromMilliseconds(250),
-                    Timeout = TimeSpan.FromSeconds(issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) ? 180 : 45)
+                    Timeout = TimeSpan.FromSeconds(issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) ? 180 : 45),
+                    RequireOcrTargetForStability = !args.Contains("--prompt-navigation-dev-direct", StringComparer.Ordinal)
                 };
 
                 options.Validate();
                 return options;
             });
 
-            // Explicitly select the ROI + OCR constructor.
-            // This registration overrides the earlier observation service registration.
+            // Prompt navigation crosses screens, so it uses ROI pixel stability without
+            // requiring the main-city "任務" OCR marker on every observation.
             services.AddSingleton<IAndroidScreenObservationService>(provider =>
-                new AndroidScreenObservationService(
+            {
+                return new AndroidScreenObservationService(
                     provider.GetRequiredService<IScreenshotService>(),
                     provider.GetRequiredService<IAndroidScreenOcrService>(),
                     provider.GetRequiredService<IAndroidScreenStabilityGuard>(),
@@ -1763,7 +1765,8 @@ public static class Program
                     provider.GetRequiredService<ScreenObservationStabilityOptions>())
                 {
                     UseRegionalOcrForStability = issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal)
-                });
+                };
+            });
 
             // ========================================================
             // 8. Gemini infrastructure.

@@ -18,6 +18,11 @@ public sealed record ScreenObservationStabilityOptions
     public required string TargetText { get; init; }
 
     /// <summary>
+    /// Gets whether OCR target stability is required in addition to pixel stability.
+    /// </summary>
+    public bool RequireOcrTargetForStability { get; init; } = true;
+
+    /// <summary>
     /// Gets the maximum allowed pixel difference ratio.
     /// </summary>
     public double MaximumDifferenceRatio { get; init; } = 0.03;
