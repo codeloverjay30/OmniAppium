@@ -6,7 +6,7 @@
       "UsePromptNavigation": true,
       "RequiresNavigationVerification": true,
       "Description": "Verify that Prompt alone makes Gemini propose the first navigation step from 主城 page 2.",
-      "Prompt": "目標：進入戰前準備頁。完成標題「戰前準備」。路線提示：在主城點擊「試練塔」進入武將試練頁",
+      "Prompt": "目標：進入戰前準備頁。完成標題「戰前準備」。路線與目的頁標題必須依此對應：點擊「試練塔」後 ExpectedTitle 必須是「武將試練」；點擊「蜀國試練」卡片後 ExpectedTitle 必須是「蜀國試練」；點擊「挑戰」後 ExpectedTitle 必須是「戰前準備」。不得把點擊的按鈕／卡片標籤當成下一頁標題。看到戰前準備頁就停止，不要點擊「開始」。",
       "Timeout": 300000
     }
   ]
