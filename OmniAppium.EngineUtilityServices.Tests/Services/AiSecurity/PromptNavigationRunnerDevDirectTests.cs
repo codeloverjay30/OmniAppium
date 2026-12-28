@@ -7,6 +7,7 @@ using Moq;
 using OmniAppium.ConfigUtilityServices.Models;
 using OmniAppium.EngineUtilityServices.Models.Observation;
 using OmniAppium.EngineUtilityServices.Services.Grounding;
+using OmniAppium.EngineUtilityServices.Services.OCR;
 using OmniAppium.EngineUtilityServices.Services.Observation;
 using OmniAppium.EngineUtilityServices.Services.Planner;
 using OmniAppiumDemo.DependencyInjection;
@@ -66,6 +67,35 @@ public sealed class PromptNavigationRunnerDevDirectTests : IDisposable
         await act.Should().NotThrowAsync();
 
         taps.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Debug_direct_mode_rechecks_target_region_when_full_screen_ocr_misses_it()
+    {
+        var observations = CreateObservations(
+            Screen("試練塔", 2340, 1080),
+            Screen("其他動態文字", 2340, 1080),
+            Screen("戰前準備", 2340, 1080));
+        var (scopes, _) = CreateScopes("試練塔");
+        var gemini = CreateGemini("""{"Action":"Click","TargetId":"target","ExpectedTitle":"戰前準備"}""");
+        var targetOcr = new Mock<IAndroidScreenOcrService>(MockBehavior.Strict);
+        targetOcr.Setup(service => service.RecognizeRegionAsync(
+                It.IsAny<ReadOnlyMemory<byte>>(), It.IsAny<Rectangle>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OCRUtilityServices.Models.OcrResult("試練塔", new[]
+            {
+                new OCRUtilityServices.Models.OcrTextLine("試練塔", Rectangle.FromXYWH(100, 100, 200, 50))
+            }));
+        int taps = 0;
+        var sut = new PromptNavigationRunner(observations.Object, scopes.Object, null, gemini.Object,
+            new FileSystem(), _evidence,
+            (_, _, _, _, _) => { taps++; return Task.CompletedTask; }, targetOcr.Object);
+
+        Func<Task> act = () => sut.RunAsync(Job(), 1, TimeSpan.FromSeconds(5));
+        await act.Should().NotThrowAsync();
+
+        taps.Should().Be(1);
+        targetOcr.Verify(service => service.RecognizeRegionAsync(
+            It.IsAny<ReadOnlyMemory<byte>>(), It.IsAny<Rectangle>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]

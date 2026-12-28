@@ -2053,7 +2053,8 @@ public static class Program
                         sp.GetRequiredService<IOcrGroundedPlannerExecutionScopeFactory>(),
                         sp.GetService<ITrustedGroundedClickService>(),
                         geminiApiClient, files, Path.Combine(screenshotsDirectory, "PromptNavigation"),
-                        devDirectTap));
+                        devDirectTap,
+                        sp.GetRequiredService<IAndroidScreenOcrService>()));
             }
             else if (localGeminiNavigation)
             {
