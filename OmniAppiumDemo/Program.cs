@@ -1787,10 +1787,12 @@ public static class Program
                             .ExecutionSettings.MAX_THRESHOLD,
 
                     ToolExecutionTimeout =
-                        args.Contains("--gemini-local-navigation", StringComparer.Ordinal) &&
-                        Environment.GetEnvironmentVariable("GEMINI_LOCAL_POUCH_ROI") == "1"
-                            ? TimeSpan.FromMinutes(11)
-                            : TimeSpan.FromMinutes(2),
+                        usePromptNavigation
+                            ? TimeSpan.FromMinutes(4)
+                            : args.Contains("--gemini-local-navigation", StringComparer.Ordinal) &&
+                              Environment.GetEnvironmentVariable("GEMINI_LOCAL_POUCH_ROI") == "1"
+                                ? TimeSpan.FromMinutes(11)
+                                : TimeSpan.FromMinutes(2),
 
                     ForceSequentialToolExecution = true
                 };
