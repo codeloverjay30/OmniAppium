@@ -7,6 +7,7 @@ using Moq;
 using OmniAppium.ConfigUtilityServices.Models;
 using OmniAppium.EngineUtilityServices.Models.Observation;
 using OmniAppium.EngineUtilityServices.Services.Grounding;
+using OmniAppium.EngineUtilityServices.Services.OCR;
 using OmniAppium.EngineUtilityServices.Services.Observation;
 using OmniAppium.EngineUtilityServices.Services.Planner;
 using OmniAppiumDemo.DependencyInjection;
@@ -47,6 +48,54 @@ public sealed class PromptNavigationRunnerDevDirectTests : IDisposable
         var round = Directory.GetDirectories(_evidence, "round-01", SearchOption.AllDirectories).Single();
         foreach (var file in new[] { "source.png", "proposal.json", "approval-bypassed.txt", "before.png", "after-1.png" })
             File.Exists(Path.Combine(round, file)).Should().BeTrue(file);
+    }
+
+    [Fact]
+    public async Task Debug_direct_mode_allows_unrelated_ocr_text_to_change_when_target_geometry_is_stable()
+    {
+        var observations = CreateObservations(
+            Screen("試練塔", 2340, 1080, "00:09:51"),
+            Screen("試練塔", 2340, 1080, "00:12:08"),
+            Screen("戰前準備", 2340, 1080));
+        var (scopes, _) = CreateScopes("試練塔");
+        var gemini = CreateGemini("""{"Action":"Click","TargetId":"target","ExpectedTitle":"戰前準備"}""");
+        int taps = 0;
+        var sut = new PromptNavigationRunner(observations.Object, scopes.Object, null, gemini.Object,
+            new FileSystem(), _evidence, (_, _, _, _, _) => { taps++; return Task.CompletedTask; });
+
+        Func<Task> act = () => sut.RunAsync(Job(), 1, TimeSpan.FromSeconds(5));
+        await act.Should().NotThrowAsync();
+
+        taps.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Debug_direct_mode_rechecks_target_region_when_full_screen_ocr_misses_it()
+    {
+        var observations = CreateObservations(
+            Screen("試練塔", 2340, 1080),
+            Screen("其他動態文字", 2340, 1080),
+            Screen("戰前準備", 2340, 1080));
+        var (scopes, _) = CreateScopes("試練塔");
+        var gemini = CreateGemini("""{"Action":"Click","TargetId":"target","ExpectedTitle":"戰前準備"}""");
+        var targetOcr = new Mock<IAndroidScreenOcrService>(MockBehavior.Strict);
+        targetOcr.Setup(service => service.RecognizeRegionAsync(
+                It.IsAny<ReadOnlyMemory<byte>>(), It.IsAny<Rectangle>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OCRUtilityServices.Models.OcrResult("試練塔", new[]
+            {
+                new OCRUtilityServices.Models.OcrTextLine("試練塔", Rectangle.FromXYWH(100, 100, 200, 50))
+            }));
+        int taps = 0;
+        var sut = new PromptNavigationRunner(observations.Object, scopes.Object, null, gemini.Object,
+            new FileSystem(), _evidence,
+            (_, _, _, _, _) => { taps++; return Task.CompletedTask; }, targetOcr.Object);
+
+        Func<Task> act = () => sut.RunAsync(Job(), 1, TimeSpan.FromSeconds(5));
+        await act.Should().NotThrowAsync();
+
+        taps.Should().Be(1);
+        targetOcr.Verify(service => service.RecognizeRegionAsync(
+            It.IsAny<ReadOnlyMemory<byte>>(), It.IsAny<Rectangle>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
@@ -122,14 +171,20 @@ public sealed class PromptNavigationRunnerDevDirectTests : IDisposable
         return mock;
     }
 
-    private static AndroidScreenObservation Screen(string text, int width, int height)
+    private static AndroidScreenObservation Screen(string text, int width, int height, params string[] additionalTexts)
     {
         using var image = new Image<Rgba32>(width, height);
         using var stream = new MemoryStream();
         image.Save(stream, new PngEncoder());
-        var lines = new[] { new OCRUtilityServices.Models.OcrTextLine(text,
-            Rectangle.FromXYWH(100, text == "戰前準備" ? 40 : 100, 200, 50)) };
-        return new AndroidScreenObservation(stream.ToArray(), new OCRUtilityServices.Models.OcrResult(text, lines));
+        var lines = new List<OCRUtilityServices.Models.OcrTextLine>
+        {
+            new(text, Rectangle.FromXYWH(100, text == "戰前準備" ? 40 : 100, 200, 50))
+        };
+        lines.AddRange(additionalTexts.Select((value, index) =>
+            new OCRUtilityServices.Models.OcrTextLine(value,
+                Rectangle.FromXYWH(500 + index * 120, 300, 100, 30))));
+        return new AndroidScreenObservation(stream.ToArray(),
+            new OCRUtilityServices.Models.OcrResult(string.Join(" ", lines.Select(line => line.Text)), lines));
     }
 
     private static Mock<IGeminiApiClient> CreateGemini(string proposal)

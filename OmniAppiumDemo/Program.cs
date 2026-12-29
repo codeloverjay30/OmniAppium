@@ -978,6 +978,13 @@ public static class Program
 
     public static async Task<int> Main(string[] args)
     {
+#if !DEBUG
+        if (args.Contains("--prompt-navigation-dev-direct", StringComparer.Ordinal))
+        {
+            Console.Error.WriteLine("--prompt-navigation-dev-direct requires a Debug build.");
+            return 2;
+        }
+#endif
         if (args.FirstOrDefault() == Issue63Navigation.ReplayFlag)
         {
             if (args.Length != 6)
@@ -1735,17 +1742,19 @@ public static class Program
                     MaximumCenterMovement = 0.02,
                     RequiredConsecutiveMatches = 2,
                     SampleInterval = TimeSpan.FromMilliseconds(250),
-                    Timeout = TimeSpan.FromSeconds(issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) ? 180 : 45)
+                    Timeout = TimeSpan.FromSeconds(issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal) ? 180 : 45),
+                    RequireOcrTargetForStability = !args.Contains("--prompt-navigation-dev-direct", StringComparer.Ordinal)
                 };
 
                 options.Validate();
                 return options;
             });
 
-            // Explicitly select the ROI + OCR constructor.
-            // This registration overrides the earlier observation service registration.
+            // Prompt navigation crosses screens, so it uses ROI pixel stability without
+            // requiring the main-city "任務" OCR marker on every observation.
             services.AddSingleton<IAndroidScreenObservationService>(provider =>
-                new AndroidScreenObservationService(
+            {
+                return new AndroidScreenObservationService(
                     provider.GetRequiredService<IScreenshotService>(),
                     provider.GetRequiredService<IAndroidScreenOcrService>(),
                     provider.GetRequiredService<IAndroidScreenStabilityGuard>(),
@@ -1756,7 +1765,8 @@ public static class Program
                     provider.GetRequiredService<ScreenObservationStabilityOptions>())
                 {
                     UseRegionalOcrForStability = issue59ReadOnlyPlan || args.Contains("--issue59-smoke", StringComparer.Ordinal)
-                });
+                };
+            });
 
             // ========================================================
             // 8. Gemini infrastructure.
@@ -1777,10 +1787,12 @@ public static class Program
                             .ExecutionSettings.MAX_THRESHOLD,
 
                     ToolExecutionTimeout =
-                        args.Contains("--gemini-local-navigation", StringComparer.Ordinal) &&
-                        Environment.GetEnvironmentVariable("GEMINI_LOCAL_POUCH_ROI") == "1"
-                            ? TimeSpan.FromMinutes(11)
-                            : TimeSpan.FromMinutes(2),
+                        usePromptNavigation
+                            ? TimeSpan.FromMinutes(4)
+                            : args.Contains("--gemini-local-navigation", StringComparer.Ordinal) &&
+                              Environment.GetEnvironmentVariable("GEMINI_LOCAL_POUCH_ROI") == "1"
+                                ? TimeSpan.FromMinutes(11)
+                                : TimeSpan.FromMinutes(2),
 
                     ForceSequentialToolExecution = true
                 };
@@ -2043,7 +2055,8 @@ public static class Program
                         sp.GetRequiredService<IOcrGroundedPlannerExecutionScopeFactory>(),
                         sp.GetService<ITrustedGroundedClickService>(),
                         geminiApiClient, files, Path.Combine(screenshotsDirectory, "PromptNavigation"),
-                        devDirectTap));
+                        devDirectTap,
+                        sp.GetRequiredService<IAndroidScreenOcrService>()));
             }
             else if (localGeminiNavigation)
             {

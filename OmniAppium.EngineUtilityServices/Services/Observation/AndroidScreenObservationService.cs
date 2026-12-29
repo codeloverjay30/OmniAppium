@@ -222,52 +222,58 @@ public sealed class AndroidScreenObservationService
                         : 0;
                 }
 
-                OcrResult ocrResult;
                 OcrRecognitionResult? fullScreenRecognition = null;
-                if (UseRegionalOcrForStability)
-                {
-                    using var frame = OpenCvSharp.Cv2.ImDecode(image, OpenCvSharp.ImreadModes.Unchanged);
-                    if (frame.Empty())
-                        throw new InvalidOperationException("Could not decode the stability screenshot.");
-
-                    var region = options.Region;
-                    int left = (int)Math.Floor(region.X * frame.Width);
-                    int top = (int)Math.Floor(region.Y * frame.Height);
-                    int right = Math.Min(frame.Width, (int)Math.Ceiling((region.X + region.Width) * frame.Width));
-                    int bottom = Math.Min(frame.Height, (int)Math.Ceiling((region.Y + region.Height) * frame.Height));
-                    var pixels = global::CoordinateUtilityServices.Rectangle.FromXYWH(left, top, right - left, bottom - top);
-                    ocrResult = await _ocr.RecognizeRegionAsync(image, pixels, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    fullScreenRecognition = await _ocr
-                        .RecognizeWithProvenanceAsync(image, cancellationToken)
-                        .ConfigureAwait(false);
-                    ocrResult = fullScreenRecognition.Result;
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-
                 IReadOnlyList<NormalizedOcrTextLine> lines =
-                    normalizer.Normalize(ocrResult, image);
+                    Array.Empty<NormalizedOcrTextLine>();
+                bool targetFound = false;
+                bool ocrStable = !options.RequireOcrTargetForStability;
 
-                // Do not accumulate OCR stability across a pixel-unstable gap.
-                if (previousImage is not null && !regionStable)
+                if (options.RequireOcrTargetForStability)
                 {
-                    evaluator.Reset();
+                    OcrResult ocrResult;
+                    if (UseRegionalOcrForStability)
+                    {
+                        using var frame = OpenCvSharp.Cv2.ImDecode(image, OpenCvSharp.ImreadModes.Unchanged);
+                        if (frame.Empty())
+                            throw new InvalidOperationException("Could not decode the stability screenshot.");
+
+                        var region = options.Region;
+                        int left = (int)Math.Floor(region.X * frame.Width);
+                        int top = (int)Math.Floor(region.Y * frame.Height);
+                        int right = Math.Min(frame.Width, (int)Math.Ceiling((region.X + region.Width) * frame.Width));
+                        int bottom = Math.Min(frame.Height, (int)Math.Ceiling((region.Y + region.Height) * frame.Height));
+                        var pixels = global::CoordinateUtilityServices.Rectangle.FromXYWH(left, top, right - left, bottom - top);
+                        ocrResult = await _ocr.RecognizeRegionAsync(image, pixels, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        fullScreenRecognition = await _ocr
+                            .RecognizeWithProvenanceAsync(image, cancellationToken)
+                            .ConfigureAwait(false);
+                        ocrResult = fullScreenRecognition.Result;
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    lines = normalizer.Normalize(ocrResult, image);
+
+                    // Do not accumulate OCR stability across a pixel-unstable gap.
+                    if (previousImage is not null && !regionStable)
+                    {
+                        evaluator.Reset();
+                    }
+
+                    ocrStable = evaluator.Observe(
+                        lines,
+                        options.RequiredConsecutiveMatches);
+
+                    targetFound = lines.Any(
+                        line => string.Equals(
+                            string.Concat(line.Text.Where(
+                                character => !char.IsWhiteSpace(character))),
+                            string.Concat(options.TargetText.Where(
+                                character => !char.IsWhiteSpace(character))),
+                            StringComparison.Ordinal));
                 }
-
-                bool ocrStable = evaluator.Observe(
-                    lines,
-                    options.RequiredConsecutiveMatches);
-
-                bool targetFound = lines.Any(
-                    line => string.Equals(
-                        string.Concat(line.Text.Where(
-                            character => !char.IsWhiteSpace(character))),
-                        string.Concat(options.TargetText.Where(
-                            character => !char.IsWhiteSpace(character))),
-                        StringComparison.Ordinal));
 
                 lastOcrTargetFound = targetFound;
                 lastOcrStable = ocrStable;
@@ -291,7 +297,8 @@ public sealed class AndroidScreenObservationService
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    OcrRecognitionResult observationRecognition = UseRegionalOcrForStability
+                    OcrRecognitionResult observationRecognition =
+                        !options.RequireOcrTargetForStability || UseRegionalOcrForStability
                         ? await _ocr.RecognizeWithProvenanceAsync(image, cancellationToken)
                             .ConfigureAwait(false)
                         : fullScreenRecognition!;
